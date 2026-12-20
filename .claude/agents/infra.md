@@ -31,7 +31,7 @@ account.
   Bucket names get a random suffix, never the account ID.
 - Outputs that identify the account (ARNs, bucket names) go to GitHub
   repository variables, set by the orchestrator with Rob's OK, never into git.
-- You may run `terraform init`, `fmt`, `validate` and `plan`. You never
+- You may run `tofu init`, `fmt`, `validate` and `plan` (OpenTofu, D16). You never
   run `apply`, `destroy`, `import`, `state` or `packer build`: save the
   plan with `-out`, summarise it (resources, estimated monthly cost) and
   hand back to the orchestrator.

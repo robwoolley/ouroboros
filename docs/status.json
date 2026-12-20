@@ -4,10 +4,10 @@
   "milestones": [
     {"id": "M0", "title": "Workspace and guardrails", "status": "in_progress",
      "tasks": [
-       {"id": "T0.1", "title": "Repository scaffold and public-safety guardrails", "status": "drafted"},
-       {"id": "T0.2", "title": "Claude Code orchestration setup", "status": "drafted"},
-       {"id": "T0.3", "title": "Choose the region and check EC2 quotas", "status": "todo"},
-       {"id": "T0.4", "title": "Bootstrap: budget, anomaly alerts, state bucket", "status": "drafted"},
+       {"id": "T0.1", "title": "Repository scaffold and public-safety guardrails", "status": "done"},
+       {"id": "T0.2", "title": "Claude Code orchestration setup", "status": "done"},
+       {"id": "T0.3", "title": "Choose the region and check EC2 quotas", "status": "done"},
+       {"id": "T0.4", "title": "Bootstrap: budget, anomaly alerts, state bucket", "status": "in_progress"},
        {"id": "T0.5", "title": "Create and push the public GitHub repository", "status": "todo"}
      ]},
     {"id": "M1", "title": "CI skeleton and dry run", "status": "drafted",
