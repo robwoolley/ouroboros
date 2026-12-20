@@ -38,8 +38,28 @@ Guardrails first, in this order:
 ## Implementation
 
 2026-12-20: files for T0.1, T0.2 and T0.4 were written in a planning session
-and copied into the workspace. Nothing has been run against AWS or GitHub.
+and copied into the workspace. All five tasks have since been run; see the
+task files and the gate result below.
 
 ## Gate result
 
-Not run yet.
+Verified 2026-12-20 by the `verifier` subagent on a fresh clone of `main`
+(commit 764d505). Verdict: **PASS**. Only the three M0 conditions and T13
+apply to M0; T01 to T12 belong to later milestones and were not run.
+
+- Budget alerts: PASS. A $100 monthly budget exists with actual-spend alerts
+  at 50, 80 and 100 percent and a forecast alert at 100 percent (spec 7.2).
+- Anomaly alerts: PASS. A SERVICE monitor and a daily subscription exist,
+  with a threshold of $10 absolute impact. Rob confirmed the subscription
+  e-mail arrived.
+- Spot quota: PASS. The Spot and on-demand standard vCPU quotas in the chosen
+  region are both 256 and no increase is pending, so the planned cap of two
+  Spot and one on-demand runner fits.
+- `checks.yml` green on the first push: PASS. The first push run after the
+  repository went public, and the later pull-request and push runs, passed
+  both jobs (`secret-scan`, `lint`).
+- T13, public safety: PASS. `scripts/check-public-safe.sh` is clean, and the
+  gitleaks scan of the full history passed in CI (it is not installed on the
+  verifier's machine, so it was not run locally).
+
+No step from spec 7.3 was needed. Next: M1.
