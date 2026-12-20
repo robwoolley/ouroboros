@@ -8,7 +8,7 @@
        {"id": "T0.2", "title": "Claude Code orchestration setup", "status": "done"},
        {"id": "T0.3", "title": "Choose the region and check EC2 quotas", "status": "done"},
        {"id": "T0.4", "title": "Bootstrap: budget, anomaly alerts, state bucket", "status": "done"},
-       {"id": "T0.5", "title": "Create and push the public GitHub repository", "status": "todo"}
+       {"id": "T0.5", "title": "Create and push the public GitHub repository", "status": "done"}
      ]},
     {"id": "M1", "title": "CI skeleton and dry run", "status": "drafted",
      "tasks": [
