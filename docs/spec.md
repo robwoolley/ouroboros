@@ -59,7 +59,7 @@ and the specialists are Claude Code subagents (section 4).
 | --- | --- |
 | Project and repository | ouroboros, one public repo `robwoolley/ouroboros` with CI and infra |
 | AWS account | Rob's personal account; $100 a month cap |
-| Region | One US region, the cheapest for the runner types; chosen in M0 and never mixed |
+| Region | One region, us-east-2 (D4), never mixed |
 | Sandbox vs production | One account; kept apart by Terraform workspace (`sandbox`, `prod`) and resource prefix |
 | CI platform | GitHub Actions on ouroboros |
 | Runner orchestration | GitHub-hosted for M1; github-aws-runners/terraform-aws-github-runner, ephemeral, Spot from M3 |
