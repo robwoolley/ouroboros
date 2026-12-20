@@ -1,0 +1,29 @@
+# ROS 2 Lyrical on Yocto 6.0 Wrynose for qemux86-64, default target
+# ros-image-core.
+#
+# This file adds nothing of its own: it includes the ready-made config from
+# the meta-ros "build" branch, pinned to a commit, so CI builds exactly what
+# the meta-ros docs tell users to build. Settings for CI (mirrors, cache
+# writes, buildstats) are added as separate fragments on the kas command line
+# from M4 on.
+#
+# kas resolves the included file's own includes (kas/yocto/wrynose.yml and so
+# on) inside the meta-ros-build checkout. That checkout is not a layer.
+#
+# Bump the commit deliberately, in its own PR, after checking the build
+# branch's log.
+
+header:
+  version: 14
+  includes:
+    - repo: meta-ros-build
+      file: kas/oeros-wrynose-lyrical-qemux86-64.yml
+
+repos:
+  meta-ros-build:
+    url: "https://github.com/ros/meta-ros.git"
+    branch: "build"
+    commit: "de9f39432244a095740a4dff2214122ed74085aa"
+    path: "layers/meta-ros-build"
+    layers:
+      .: disabled

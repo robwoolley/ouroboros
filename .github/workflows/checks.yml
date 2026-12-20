@@ -1,0 +1,58 @@
+# Repository checks that run on every push and PR: a secret scan of the full
+# history (the repository is public) and linters for workflows, shell and
+# YAML.
+
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out ouroboros (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
+
+      - name: Public-safety check
+        run: scripts/check-public-safe.sh
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out ouroboros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install linters
+        # pipx, because Ubuntu 24.04 refuses "pip install --user" (PEP 668).
+        run: |
+          pipx install "yamllint==1.37.*"
+          pipx install "shellcheck-py==0.10.*"
+          pipx install "actionlint-py==1.7.*"
+
+      - name: actionlint
+        run: actionlint
+
+      - name: shellcheck
+        run: git ls-files '*.sh' | xargs shellcheck
+
+      - name: yamllint
+        run: yamllint -s .

@@ -1,0 +1,64 @@
+# ---- Never commit: credentials, account details, state ----------------------
+# Terraform state holds account IDs, ARNs and sometimes secrets. It lives in
+# the remote S3 backend; local copies must never be committed.
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan*
+.terraform/
+.terraform.tfstate.lock.info
+crash.log
+crash.*.log
+# Real variable values (budget e-mail, GitHub App IDs, account specifics).
+# Commit only *.tfvars.example files with placeholders.
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+# Backend settings name the state bucket, which embeds the account; keep the
+# real file local and commit backend.hcl.example.
+backend.hcl
+*.auto.tfvars
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+# Packer variable files
+*.pkrvars.hcl
+!*.pkrvars.hcl.example
+# Environment files, keys, certificates, AWS and GitHub App credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+.aws/
+credentials
+*github-app*.pem
+# Claude Code: personal settings and local memory stay local
+.claude/settings.local.json
+CLAUDE.local.md
+
+# ---- Build and kas output ---------------------------------------------------
+build/
+layers/
+cache/
+ci/kas/generated-*.yml
+*.lock.yml
+.kas_shell_history
+bitbake-cookerdaemon.log
+
+# ---- Editors and tools ------------------------------------------------------
+*~
+.*.swp
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Planning-session hand-off archive; delete after unpacking
+/protected-files.tar.gz

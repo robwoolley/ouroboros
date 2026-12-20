@@ -1,0 +1,101 @@
+# M1: set up the meta-ros build environment in the CROPS container and run
+# "bitbake --dry-run" for ros-image-core on a GitHub-hosted runner.
+#
+# No AWS is involved yet. The job needs the CROPS_IMAGE repository variable,
+# set from the container workflow's summary.
+
+name: dry-run
+
+on:
+  pull_request:
+    paths:
+      - "ci/**"
+      - ".github/workflows/dry-run.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ci/**"
+      - ".github/workflows/dry-run.yml"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "bitbake target"
+        default: "ros-image-core"
+      meta_ros_url:
+        description: "meta-ros repository URL (empty: ros/meta-ros)"
+        default: ""
+      meta_ros_ref:
+        description: "meta-ros branch (empty: the build branch default, wrynose)"
+        default: ""
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: dry-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dry-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CROPS_IMAGE: ${{ vars.CROPS_IMAGE }}
+      WORKDIR: ${{ github.workspace }}
+      TARGET: ${{ inputs.target || 'ros-image-core' }}
+      META_ROS_URL: ${{ inputs.meta_ros_url }}
+      META_ROS_REF: ${{ inputs.meta_ros_ref }}
+    steps:
+      - name: Check configuration
+        run: |
+          if [ -z "$CROPS_IMAGE" ]; then
+            echo "::error::Repository variable CROPS_IMAGE is not set. Run the container workflow and follow its summary."
+            exit 2
+          fi
+          df -h "$WORKDIR"
+          nproc; free -g
+
+      - name: Check out ouroboros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ouroboros
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: kas checkout and bitbake --dry-run
+        run: ouroboros/ci/scripts/crops-run.sh ouroboros/ci/scripts/dry-run.sh
+
+      - name: Summary
+        if: always()
+        run: |
+          log="$WORKDIR/build/ci-logs/bitbake-dry-run.log"
+          {
+            echo "### bitbake --dry-run $TARGET"
+            echo
+            echo "- Image: \`$CROPS_IMAGE\`"
+            if [ -f "$log" ]; then
+              grep -E "^(Build Configuration|BB_VERSION|DISTRO|MACHINE|meta-ros)" "$log" | sed 's/^/    /' || true
+              echo
+              grep -E "Sstate summary|NOTE: Tasks Summary|Parsing of [0-9]+ .bb files" "$log" | sed 's/^/- /' || true
+            else
+              echo "- No bitbake log: the job stopped before bitbake ran."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dry-run-logs
+          path: |
+            build/ci-logs/
+            build/build/tmp*/log/cooker/
+          if-no-files-found: warn
+          retention-days: 14
