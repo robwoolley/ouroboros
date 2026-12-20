@@ -32,7 +32,7 @@ that is not plainly read-only, say in a few lines:
 3. **What it changes:** files, AWS resources, GitHub state, or nothing.
 4. **Cost or risk:** anything it spends or anything hard to undo.
 
-Read-only commands (`git status`, `terraform plan`, `gh run view`, `ls`) get
+Read-only commands (`git status`, `tofu plan`, `gh run view`, `ls`) get
 a one-line explanation. After a command, summarise the result in a sentence
 or two rather than pasting long output.
 
@@ -40,7 +40,8 @@ or two rather than pasting long output.
 
 Never do these without Rob's explicit OK in the chat, for that specific step:
 
-- `terraform apply`, `destroy`, `import`, `state rm`, in any workspace
+- `tofu apply`, `destroy`, `import`, `state rm` (or the `terraform`
+  equivalents), in any workspace
 - `packer build`
 - deleting S3 objects, including the first real prune
 - creating the GitHub repository, pushing to `main`, merging a PR
@@ -79,8 +80,9 @@ or updates the task file in the same PR as the change. Use the templates in
 ## Conventions
 
 - One branch and one PR per task: `m<n>/t<n>.<m>-<slug>`.
-- Terraform: state in the bucket from M0 (`-backend-config=../backend.hcl`),
-  workspaces `sandbox` (default for agents) and `prod`; prefixes
+- Infrastructure as code uses OpenTofu (`tofu`, D16); the `.tf` files and
+  the `infra/terraform/` path keep their names. State in the bucket from M0
+  (`-backend-config=../backend.hcl`), workspaces `sandbox` (default for agents) and `prod`; prefixes
   `ouroboros-sandbox-` and `ouroboros-`; tags `project`, `owner`, `env`.
 - One AWS region only (D4).
 - Shell scripts: `set -euo pipefail` where sensible, shellcheck clean,

@@ -2,6 +2,12 @@ terraform {
   # 1.10+ for S3-native state locking (use_lockfile), used by the other stacks.
   required_version = ">= 1.10"
 
+  # Bucket, region and locking come from ../backend.hcl (git-ignored):
+  #   tofu init -backend-config=../backend.hcl
+  backend "s3" {
+    key = "bootstrap/terraform.tfstate"
+  }
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"

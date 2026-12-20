@@ -1,6 +1,6 @@
 # Copy to backend.hcl (git-ignored) after M0 and fill in from the bootstrap
 # outputs. Used by every stack except bootstrap:
-#   terraform init -backend-config=../backend.hcl
+#   tofu init -backend-config=../backend.hcl
 bucket       = "ouroboros-tfstate-xxxxxxxx"
 region       = "us-east-2"
 use_lockfile = true
