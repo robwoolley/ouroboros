@@ -32,7 +32,7 @@ Guardrails first, in this order:
 | T0.1 Repository scaffold and public-safety guardrails | orchestrator | done | [T0.1](T0.1-repo-scaffold.md) |
 | T0.2 Claude Code orchestration setup | orchestrator | done | [T0.2](T0.2-claude-code-setup.md) |
 | T0.3 Choose the region and check EC2 quotas | infra | done | [T0.3](T0.3-region-and-quotas.md) |
-| T0.4 Bootstrap: budget, anomaly alerts, state bucket | infra | in_progress | [T0.4](T0.4-bootstrap.md) |
+| T0.4 Bootstrap: budget, anomaly alerts, state bucket | infra | done | [T0.4](T0.4-bootstrap.md) |
 | T0.5 Create and push the public GitHub repository | orchestrator | todo | [T0.5](T0.5-github-repo.md) |
 
 ## Implementation
