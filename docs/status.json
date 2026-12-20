@@ -2,7 +2,7 @@
   "updated": "2026-12-20",
   "current_milestone": "M0",
   "milestones": [
-    {"id": "M0", "title": "Workspace and guardrails", "status": "in_progress",
+    {"id": "M0", "title": "Workspace and guardrails", "status": "done",
      "tasks": [
        {"id": "T0.1", "title": "Repository scaffold and public-safety guardrails", "status": "done"},
        {"id": "T0.2", "title": "Claude Code orchestration setup", "status": "done"},
@@ -29,7 +29,7 @@
   ],
   "tests": {
     "T01": null, "T02": null, "T03": null, "T04": null, "T05": null, "T06": null,
-    "T07": null, "T08": null, "T09": null, "T10": null, "T11": null, "T12": null, "T13": null
+    "T07": null, "T08": null, "T09": null, "T10": null, "T11": null, "T12": null, "T13": "pass"
   },
   "status_values": ["todo", "drafted", "in_progress", "done", "blocked"]
 }
