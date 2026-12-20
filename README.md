@@ -19,7 +19,7 @@ Real builds start at M5. See [docs/milestones](docs/milestones/README.md).
 | `ci/scripts/` | `crops-run.sh` (run a command in the container), `dry-run.sh`, Spot interruption handling |
 | `.github/workflows/` | `container`, `dry-run`, `checks` |
 | `infra/` | Terraform and Packer for the AWS side |
-| `docs/` | [Getting started in Claude Code](docs/claude-code-kickoff.md), [specification](docs/spec.md), [decisions](docs/decisions.md), [monitoring](docs/monitoring.md), milestone and task notes |
+| `docs/` | [Use of generative tools](docs/ai-disclosure.md), [Getting started in Claude Code](docs/claude-code-kickoff.md), [specification](docs/spec.md), [decisions](docs/decisions.md), [monitoring](docs/monitoring.md), milestone and task notes |
 
 ## Running the dry run locally
 

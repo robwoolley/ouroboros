@@ -85,6 +85,11 @@ or updates the task file in the same PR as the change. Use the templates in
   (`-backend-config=../backend.hcl`), workspaces `sandbox` (default for agents) and `prod`; prefixes
   `ouroboros-sandbox-` and `ouroboros-`; tags `project`, `owner`, `env`.
 - One AWS region only (D4).
+- Generative-AI disclosure (D17, OSRF policy): every commit with generated
+  content has a `Generated-by:` trailer after the subject, naming tool,
+  provider and model (`.gitmessage` is the template), and every PR
+  description says the same. Never leave it out. Details in
+  [docs/ai-disclosure.md](docs/ai-disclosure.md).
 - Shell scripts: `set -euo pipefail` where sensible, shellcheck clean,
   exit codes from spec 3.5.
 - GitHub Actions: third-party actions pinned to a commit SHA with the tag in
