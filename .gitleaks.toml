@@ -1,0 +1,43 @@
+# gitleaks configuration for ouroboros (a public repository).
+# Default rules (AWS keys, GitHub tokens, private keys, ...) plus rules for
+# details that are not secrets but still must not be published from a
+# personal AWS account.
+
+title = "ouroboros"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "aws-account-id-in-arn"
+description = "AWS account ID inside an ARN"
+regex = '''arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:'''
+keywords = ["arn:aws"]
+
+[[rules]]
+id = "aws-account-id-assignment"
+description = "AWS account ID assigned to a variable"
+regex = '''(?i)(account[_-]?id|aws_account)\s*[:=]\s*["']?[0-9]{12}["']?'''
+keywords = ["account"]
+
+[[rules]]
+id = "ecr-registry-with-account"
+description = "ECR registry host, which embeds the account ID"
+regex = '''[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com'''
+keywords = ["dkr.ecr"]
+
+[[rules]]
+id = "github-app-private-key"
+description = "GitHub App private key material"
+regex = '''-----BEGIN (RSA )?PRIVATE KEY-----'''
+keywords = ["private key"]
+
+[allowlist]
+description = "Placeholders and documentation"
+regexes = [
+  '''123456789012''',
+  '''<account-id>''',
+]
+paths = [
+  '''\.gitleaks\.toml''',
+]

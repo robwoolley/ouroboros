@@ -1,0 +1,477 @@
+# ouroboros: meta-ros CI on AWS Spot, multi-agent build specification
+
+Copied on 2026-12-20 from the meta-ros sync-PR CI spec (2026-11-26) and
+changed for the ouroboros project. A summary of what changed, and why, is in
+[Changes from the original spec](#changes-from-the-original-spec) at the end.
+Individual decisions are in [decisions.md](decisions.md).
+
+## 1. Purpose and scope
+
+Build GitHub Actions CI that builds meta-ros on ephemeral AWS Spot runners,
+inside Yocto CROPS containers, with a warm shared-state cache. Target: a
+warm-cache build of the target image finishes in under 60 minutes, and AWS
+spend in Rob's personal AWS account stays under **$100 a month**.
+
+The CI and its infrastructure live in one public repository,
+[robwoolley/ouroboros](https://github.com/robwoolley/ouroboros). Workflows run
+there, and the self-hosted runners register there, while the project runs in
+the personal account. Moving the workflows to ros/meta-ros comes later (M8).
+
+The CI system comes first, full builds second. The first milestone that
+builds anything is M5; M1 only sets up the build environment and runs
+`bitbake --dry-run ros-image-core`.
+
+This spec is written for an orchestrator agent that hands work to specialist
+agents. Each agent owns a set of paths, consumes the shared contracts in
+section 3 and must meet its acceptance criteria before hand-off. In practice
+the orchestrator is the main Claude Code session in the ouroboros checkout,
+and the specialists are Claude Code subagents (section 4).
+
+### In scope
+
+- One ROS distro on one Yocto release, one MACHINE, per build. The first pair
+  is ROS 2 Lyrical on Yocto 6.0 Wrynose, MACHINE `qemux86-64`, target
+  `ros-image-core` from meta-ros as it is.
+- Build configuration taken from the kas files on the meta-ros `build`
+  branch, pinned to a commit.
+- A GitHub-hosted runner for the M1 dry run; self-hosted ephemeral runners on
+  EC2 Spot via github-aws-runners/terraform-aws-github-runner from M3.
+- Builds inside a pinned CROPS poky container image.
+- sstate and downloads mirrored to a private S3 bucket with OE4T's
+  mirror_updates.bbclass.
+- Yocto public sstate mirror and hash-equivalence server as the first remote
+  cache.
+- Spot interruption handling, weekly cache seeding, sstate pruning.
+- Cost and progress monitoring (section 9).
+- A short markdown document for every milestone and task (section 5.2).
+
+### Out of scope (for now)
+
+- A distro × release × machine matrix
+- `desktop-full` and the ROS world build (M8, after `ros-image-core` works)
+- A public sstate mirror (CloudFront, signed sstate)
+- Fork-PR builds that write to the cache
+- Running the image on hardware or under QEMU tests
+
+### Decisions already made
+
+| Decision | Choice |
+| --- | --- |
+| Project and repository | ouroboros, one public repo `robwoolley/ouroboros` with CI and infra |
+| AWS account | Rob's personal account; $100 a month cap |
+| Region | One US region, the cheapest for the runner types; chosen in M0 and never mixed |
+| Sandbox vs production | One account; kept apart by Terraform workspace (`sandbox`, `prod`) and resource prefix |
+| CI platform | GitHub Actions on ouroboros |
+| Runner orchestration | GitHub-hosted for M1; github-aws-runners/terraform-aws-github-runner, ephemeral, Spot from M3 |
+| Build environment | CROPS poky container, pinned by digest |
+| Build configuration | meta-ros `build` branch kas files, included by commit |
+| Cache upload | mirror_updates.bbclass (per-task upload to S3) |
+| Remote caches | Yocto public mirror first, then private S3 |
+| Build disk | Instance-store NVMe for TMPDIR, `rm_work` on |
+| Downloads | DL_DIR mirrored to S3, `BB_GENERATE_MIRROR_TARBALLS = "1"` |
+| Cache visibility | Private bucket; CI-only writes from trusted workflows |
+| AWS credentials | GitHub OIDC; no long-lived keys |
+| Spot handling | spot-watch.sh + bb-spot.sh (in `ci/scripts/`) |
+| Who drives the work | Claude Code in the ouroboros checkout, explaining every command it runs |
+| Public repository hygiene | No account IDs, e-mail addresses, ARNs, state or personal paths in git (section 7.4) |
+
+## 2. Architecture
+
+A push, a pull request or the weekly seed job triggers a workflow. From M3,
+the github-aws-runners scale-up Lambda launches a fresh Spot runner, and the
+build runs inside the CROPS container on instance-store NVMe. Every cache
+lives outside the runner, so losing an instance loses only the tasks that
+were running.
+
+```mermaid
+flowchart LR
+  gh[GitHub: robwoolley/ouroboros<br/>push / PR / weekly seed] -->|webhook| lambda[github-aws-runners<br/>scale-up Lambda]
+  lambda --> runner
+  subgraph runner[Ephemeral Spot runner, NVMe]
+    crops[CROPS container<br/>kas + bitbake via bb-spot.sh]
+  end
+  crops -->|1. sstate + downloads| cdn[Yocto sstate CDN<br/>+ hashserv.yoctoproject.org]
+  crops -->|2. read; trusted jobs write| s3[(Private S3 bucket<br/>sstate/ downloads/ manifests/ logs/)]
+  crops -->|image pull| ghcr[GHCR: crops-ci image]
+  s3 ---|gateway endpoint, no NAT| runner
+```
+
+Read order on every build: local NVMe, then the Yocto CDN, then the private
+S3 bucket. In phase 1, hashes come from a per-job hashserv
+(`BB_HASHSERVE = "auto"`) whose SQLite database is restored from and saved to
+S3, with Yocto's server as upstream; an always-on server comes later (A5).
+Only trusted jobs write: pushes to main, same-repo PRs and the seed job
+upload sstate and downloads after each task, plus a manifest at the end.
+
+## 3. Shared contracts
+
+Every agent builds against these contracts. A change to any of them goes
+through the orchestrator, which updates this file and tells every agent that
+consumes it.
+
+### 3.1 CROPS container rules
+
+- **Base image:** `crops/poky:ubuntu-22.04`, pinned by digest
+  (`sha256:b9c23dda35b1711411e58e7806010c8d83a179ae990e130bebc147545b78006e`,
+  read 2026-12-20; Wrynose supports Ubuntu 22.04 hosts), never `latest`. On
+  Docker Hub, `latest` has the same digest as `ubuntu-18.04`
+  ([tags](https://hub.docker.com/r/crops/poky/tags)).
+- **x86-64 only:** every published `crops/poky` tag is linux/amd64. Runners
+  are x86 instance-store types (m6id, r6id). Graviton waits for an arm64
+  build of crops/yocto-dockerfiles; see section 8.
+- **Derived image:** `ci/container/Dockerfile`. M1 adds kas, zstd and
+  python3-websockets and refreshes the Ubuntu packages; awscli v2 arrives in
+  M2 and boto3 in M4. The image goes to GHCR
+  (`ghcr.io/robwoolley/ouroboros/crops-ci`), tagged with the git SHA, and is
+  always used by digest. Whether to also mirror it to ECR is decided in M2
+  (decision D7).
+- **User mapping:** start with `--workdir=<workdir>`. The container takes
+  the UID and GID of the workdir's owner for its user
+  ([poky-container](https://github.com/crops/poky-container)), so the
+  workdir must belong to the runner user and never to root. The entrypoint
+  switches user with `sudo -E`, so environment variables reach the build.
+- **No `container:` key:** don't use the GitHub Actions job `container:`
+  key. It replaces the image's entrypoint, which skips CROPS user setup and
+  leaves bitbake running as root. Every build step calls
+  `ci/scripts/crops-run.sh`, which does `docker run --rm` with the workdir
+  and only the environment variables listed in 3.3.
+- **Signals:** inside the container, `bb-spot.sh` runs bitbake.
+  `spot-watch.sh` reads instance metadata (IMDS), which needs
+  `--network host` (crops-run.sh sets it) or an IMDS hop limit of 2 on the
+  launch template.
+
+### 3.2 Repository layout
+
+One public repository holds everything.
+
+```
+ouroboros/
+  CLAUDE.md                            rules for the Claude Code orchestrator
+  .claude/settings.json                permissions: what needs Rob's approval
+  .claude/agents/*.md                  the subagents in section 4
+  .claude/commands/*.md                /next-task and friends
+  .github/workflows/checks.yml         secret scan + lint, every push and PR
+  .github/workflows/container.yml      build the CROPS-derived image (weekly)
+  .github/workflows/dry-run.yml        M1: kas checkout + bitbake --dry-run
+  .github/workflows/build.yml          M5: real build (writes only when trusted)
+  .github/workflows/cache-seed.yml     weekly seed (cache writes)
+  .github/workflows/sstate-prune.yml   weekly prune
+  ci/container/Dockerfile              FROM crops/poky@sha256:...
+  ci/kas/lyrical-wrynose-qemux86-64.yml  includes the meta-ros build branch config
+  ci/kas/mirrors.yml                   Yocto mirror + S3 + hashserv   (M4)
+  ci/kas/cache-write.yml               adds mirror_updates, trusted only (M4)
+  ci/layers/meta-ros-ci/               mirror_updates.bbclass + s3session (M4)
+  ci/scripts/crops-run.sh  dry-run.sh  bb-spot.sh  spot-watch.sh
+  ci/scripts/write-manifest.sh  sstate-prune.py                     (M7)
+  infra/terraform/bootstrap/           budget, anomaly alerts, state bucket (M0)
+  infra/terraform/storage/             cache bucket, lifecycle, gateway endpoint (M2)
+  infra/terraform/iam/                 GitHub OIDC provider, roles (M2)
+  infra/terraform/runners/             github-aws-runners module, two pools (M3)
+  infra/terraform/hashserv/            always-on bitbake-hashserv (later)
+  infra/packer/runner-ami/             runner AMI with NVMe setup and docker (M3)
+  scripts/check-public-safe.sh         blocks private details from git
+  scripts/aws/check-account.sh         read-only region and quota check (M0)
+  docs/spec.md                         this file
+  docs/decisions.md                    decision log
+  docs/monitoring.md                   cost and progress dashboards
+  docs/status.json                     machine-readable milestone and test status
+  docs/milestones/M<n>/README.md       one per milestone
+  docs/milestones/M<n>/T<n>.<m>-*.md   one per task
+```
+
+### 3.3 Environment variables
+
+| Variable | Set by | Example | Meaning |
+| --- | --- | --- | --- |
+| `ROS_DISTRO` | workflow | `lyrical` | ROS 2 distro to build |
+| `YOCTO_RELEASE` | workflow | `wrynose` | Yocto branch |
+| `KAS_MACHINE` | workflow | `qemux86-64` | MACHINE |
+| `TARGET` | workflow input | `ros-image-core` | bitbake target |
+| `META_ROS_URL` / `META_ROS_REF` | workflow input | empty | build a meta-ros fork or branch |
+| `CROPS_IMAGE` | repo variable | `ghcr.io/robwoolley/ouroboros/crops-ci@sha256:…` | build container, by digest |
+| `WORKDIR` | workflow / runner AMI | `$GITHUB_WORKSPACE`, later `/mnt/nvme/work` | the CROPS workdir |
+| `KAS_WORK_DIR`, `DL_DIR`, `SSTATE_DIR` | dry-run.sh / build script | under `WORKDIR` | kas and bitbake directories |
+| `CI_BUCKET` | repo variable (M2) | set from Terraform output | S3 bucket name; never written into git |
+| `CI_REGION` | repo variable (M2) | the M0 region | AWS region |
+| `AWS_ROLE_READ` / `AWS_ROLE_WRITE` | repo variables (M2) | from Terraform output | role ARNs; never written into git |
+| `CACHE_WRITE` | workflow | `1` on trusted events, `0` on fork PRs | adds `cache-write.yml` |
+| `HASHSERV_URL` | repo variable | `auto` in phase 1 | hash-equivalence server |
+| `SPOT_FORCE_AFTER` | workflow | `90` | seconds before a forced stop |
+
+Values that identify the account (bucket names, role ARNs, account ID) live
+only in GitHub repository variables and in Terraform state, never in the
+repository.
+
+### 3.4 S3 key layout
+
+| Prefix | Written by | Read by |
+| --- | --- | --- |
+| `sstate/` | trusted jobs via mirror_updates | all jobs |
+| `downloads/` | trusted jobs via mirror_updates | all jobs |
+| `manifests/<release>/<distro>/<branch>/<run-id>.txt.zst` | every successful trusted job | pruner |
+| `logs/<run-id>/` | every job | people, pruner report |
+| `hashserv/db.sqlite.zst` | trusted jobs (phase 1) | all jobs |
+| `hashserv/backup/<date>.sqlite.zst` | hashserv host, daily (later) | restore only |
+
+Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
+`ouroboros-cache-<suffix>`), so a sandbox prune can never touch prod.
+
+### 3.5 Exit codes, labels, roles, names
+
+| Item | Values |
+| --- | --- |
+| Build exit codes | 0 success · 1 build failure · 2 config or setup error · 75 Spot interruption |
+| Runner labels | `ouroboros-spot` (builds) · `ouroboros-ondemand` (seed retries, Spot retries) |
+| IAM roles | `ouroboros-ci-read` (fork PRs: S3 read) · `ouroboros-ci-write` (main, same-repo PRs, seed: S3 read/write) · `ouroboros-ci-prune` (delete under `sstate/`) |
+| Resource prefix | `ouroboros-` in the `prod` workspace, `ouroboros-sandbox-` in `sandbox` |
+| Tags | `project=ouroboros`, `owner=<agent or stack>`, `env=<workspace>` on every resource |
+
+## 4. Agent roster
+
+The spec's eleven roles are kept, but they are grouped into fewer Claude
+Code subagents so that early milestones don't pay for coordination they
+don't need. Each subagent owns its paths; no two own the same path. The
+definitions are in `.claude/agents/`.
+
+| Subagent | Spec roles | Owns | Starts in |
+| --- | --- | --- | --- |
+| Orchestrator (main session) | A0 | `docs/spec.md`, `docs/decisions.md`, `docs/status.json`, milestone READMEs, `CLAUDE.md` | M0 |
+| `container-build` | A3, A4 | `ci/container/`, `ci/kas/`, `ci/layers/` | M1 |
+| `workflows` | A6 | `.github/workflows/`, `ci/scripts/crops-run.sh`, `ci/scripts/dry-run.sh` | M1 |
+| `infra` | A1, A2, A5 | `infra/`, `scripts/aws/` | M0 |
+| `spot-resilience` | A8 | `ci/scripts/bb-spot.sh`, `ci/scripts/spot-watch.sh` | M6 |
+| `cache-ops` | A7 | `ci/scripts/write-manifest.sh`, `ci/scripts/sstate-prune.py`, `.github/workflows/sstate-prune.yml` | M7 |
+| `security-reviewer` | A9 | read-only; every change | M0 |
+| `verifier` | A10 | read-only; runs acceptance tests from a clean checkout | M1 |
+
+Rules that carry over from the original roster:
+
+- **Orchestrator:** splits work into tasks along section 5, hands each
+  subagent this spec plus its task file, and merges finished work only after
+  the security reviewer and (for milestone gates) the verifier sign off.
+  Writes no feature code. Settles contract changes in section 3 before the
+  agents affected resume. Stops and asks Rob before any step in 7.3.
+- **Builders:** one branch and PR per task, on their own paths only, with
+  the task's markdown file in the same PR.
+- **Security reviewer:** checks every PR against 7.1 and 7.4 and blocks
+  merging on any miss. Never edits builder code.
+- **Verifier:** has seen none of the builders' working notes, so it checks
+  the spec rather than the builders' intent. Writes a pass/fail report into
+  the milestone folder.
+- **Explaining commands:** every agent that runs a command tells Rob what
+  the command is, what it does, what it changes and what it may cost, before
+  running it (see `CLAUDE.md`).
+
+## 5. Work plan
+
+### 5.1 Milestones
+
+A milestone starts when the previous one's gate has passed. Tasks inside a
+milestone run in parallel where they don't depend on each other.
+
+| # | Milestone | Gate (acceptance) |
+| --- | --- | --- |
+| M0 | Workspace and guardrails: repo, public-safety checks, Claude Code setup, region choice, Spot quota request, budget and anomaly alerts, Terraform state bucket | Budget exists with alerts; quota request filed or not needed; `checks.yml` green |
+| M1 | CI skeleton and dry run on a GitHub-hosted runner | T01; `dry-run.yml` exits 0 for `ros-image-core` |
+| M2 | AWS foundations: cache bucket, OIDC provider, roles, gateway endpoint, awscli in the image | dry-run job assumes the read role and lists the bucket; T03 (S3 part) |
+| M3 | Self-hosted Spot runners: Packer AMI, runner module, two pools | T02; the dry run passes on `ouroboros-spot` |
+| M4 | Cache plumbing: mirrors, cache-write, meta-ros-ci layer, phase-1 hashserv | `zlib-native` uploads sstate and `.siginfo` only when `CACHE_WRITE=1` |
+| M5 | First real cache test: `ros-image-core` cold seed and warm rebuild | T04, T05, T06, T08 |
+| M6 | Spot resilience under FIS | T07 |
+| M7 | Cache ops: manifests and pruner | T09; T10 after Rob approves the first real prune |
+| M8 | Expand: `desktop-full`, ROS world, upstream to ros/meta-ros, CROPS contributions | Rob's call |
+
+Monitoring (section 9) is built alongside: budget in M0, per-run summaries
+in M1, cost allocation tags in M2, the CloudWatch dashboard in M3 and M5.
+
+### 5.2 Milestone and task documents
+
+Every milestone has `docs/milestones/M<n>/README.md`, and every task has
+`docs/milestones/M<n>/T<n>.<m>-<slug>.md`. Each has three sections:
+
+- **Objective:** what the task must achieve and how we know it did.
+- **Method:** the approach and why it was chosen over the alternatives.
+- **Implementation:** what was actually done, the files and commands, what
+  was learned, and anything left open.
+
+The builder writes the task file in the same PR as the change; the security
+reviewer checks that it matches the code. The orchestrator keeps the
+milestone README and `docs/status.json` current. Templates are in
+`docs/milestones/_template-*.md`.
+
+### 5.3 Hand-off rules
+
+1. Each builder opens one PR per task on its own paths, with its task file.
+2. The security reviewer checks the PR against 7.1 and 7.4; the orchestrator
+   merges it with Rob's OK. A failing review goes back to the same builder.
+3. A builder that needs a contract change stops and asks the orchestrator,
+   which updates section 3 and tells every agent that consumes it.
+4. The verifier runs a milestone's gate from a clean checkout of main, never
+   from a builder's workspace.
+5. Before any production apply, the orchestrator brings Rob the verifier
+   report, the `terraform plan` and the monthly cost estimate, then waits.
+
+## 6. Verification and acceptance tests
+
+The verifier runs every test in the `sandbox` workspace from a clean
+checkout. The whole set must pass twice in a row before the `prod` apply. The
+time and hit-rate targets are first guesses for Rob to confirm once T05 sets
+a baseline. Tests are for `ros-image-core` on `qemux86-64` until M8.
+
+| ID | Test | Pass condition |
+| --- | --- | --- |
+| T01 | Container identity | Files created by `crops-run.sh touch x` belong to the runner user; `id -u` inside isn't 0 |
+| T02 | Runner start and stop | A job on `ouroboros-spot` starts in under 3 min; the instance is gone within 5 min of job end |
+| T03 | Cache isolation | A fork-PR job's `aws s3 cp` to the bucket is refused (and, once an always-on hashserv exists, its hash reports are refused) |
+| T04 | Cold seed | `cache-seed.yml` on an empty bucket completes and uploads sstate, downloads and a manifest |
+| T05 | Warm build | The same commit built after T04 finishes in under 60 min and sstate misses are under 5% of wanted tasks |
+| T06 | Yocto mirror use | In T05's sstate summary, oe-core tasks come from the Yocto CDN, not from S3 |
+| T07 | Spot interruption | FIS interruption mid-build → exit 75; sstate from finished tasks in S3; retry passes on on-demand |
+| T08 | Downloads mirror | With `BB_NO_NETWORK = "1"` and only the S3 mirror allowed, `bitbake -c fetch` for the image succeeds |
+| T09 | Pruner dry run | Lists only objects no kept manifest references; deletes nothing |
+| T10 | Pruner real run | After pruning, a rebuild of T05's commit has the same miss count ±1% |
+| T11 | Hashserv restore | Restoring the hashserv database (phase 1: from S3) leaves T05's hit rate unchanged |
+| T12 | No NAT cost | VPC Flow Logs or Cost Explorer show no NAT gateway in the path for a T05 run |
+| T13 | Public safety | gitleaks and `scripts/check-public-safe.sh` pass on the full history |
+
+## 7. Security and cost guardrails for the agents
+
+All agents work in the `sandbox` workspace unless Rob says otherwise.
+Production changes go through Rob.
+
+### 7.1 Security checklist (the security reviewer blocks a merge on any miss)
+
+- [ ] No `pull_request_target` anywhere; fork PRs run with the read role
+- [ ] Fork-PR workflows require approval before they run on self-hosted runners
+- [ ] AWS credentials come only from OIDC; no access keys in secrets, files or AMIs
+- [ ] Each role's trust policy pins `repo:robwoolley/ouroboros` and the `ref` or `event`; the write role excludes fork PRs
+- [ ] Runners are ephemeral and a runner never takes a second job
+- [ ] Bucket has Block Public Access on and no bucket policy grants `*`
+- [ ] Third-party actions are pinned to a commit SHA
+- [ ] The CROPS base image is pinned by digest, and jobs use the derived image by digest
+- [ ] Workflow inputs are passed through `env:` and validated, never interpolated into `run:` scripts
+- [ ] Hashserv ports, when a server exists, are reachable only from runner security groups
+
+### 7.2 Cost guardrails
+
+- An AWS Budget of $100 a month in the personal account, with alerts at
+  50%, 80% and 100% and a forecast alert at 100% (M0)
+- Cost Anomaly Detection with a daily e-mail for anomalies of $10 or more (M0)
+- Everything in one region; no cross-region replication or transfer
+- Runner pools capped with `runners_maximum_count`: 2 Spot, 1 on-demand to start
+- Job `timeout-minutes`: 90 for the dry run, 120 for PR builds, 480 for seed builds
+- No NAT gateway; S3 traffic only through the gateway endpoint
+- S3 lifecycle rules only on `logs/` (30 days) and `manifests/` (180 days),
+  never on `sstate/` (the pruner owns that)
+- Tags `project=ouroboros`, `owner=<agent or stack>` and `env=<workspace>` on
+  every resource, activated as cost allocation tags in M2
+- Sandbox resources are destroyed when a milestone's gate has passed, unless
+  the next milestone needs them
+
+Spot compute for builds and the weekly seed should be most of the bill. S3,
+GHCR and Lambda add little at this scale, and an always-on hashserv would add
+a fixed monthly cost, which is why it waits. The orchestrator confirms these
+figures with the AWS Pricing Calculator in M2. After two weeks of real
+builds, it reports spend against the $100 limit.
+
+### 7.3 Stop and ask Rob first
+
+- Any `terraform apply`, `destroy`, `import` or `state rm`, in either workspace
+- Any `packer build` (it launches an instance)
+- Anything that deletes S3 objects, including the first real prune
+- Creating the GitHub repository or making anything public, pushing to
+  `main`, merging a PR
+- Changes to repository settings, branch protection, repository variables or
+  secrets, or the GitHub App's permissions
+- Raising a runner cap, or any change expected to push spend past $100 a month
+- Making the cache, or any part of a bucket, publicly readable
+
+### 7.4 Public repository rules
+
+The repository is public from the start, so nothing private may be committed,
+even briefly: git history is permanent once pushed.
+
+- Never commit: AWS account IDs, ARNs that contain one, ECR hosts, e-mail
+  addresses, Terraform state or plans, `*.tfvars`, `backend.hcl`, `.env`
+  files, keys, GitHub App IDs or private keys, or personal paths such as a
+  home directory.
+- Account-specific values live in git-ignored files (`terraform.tfvars`,
+  `backend.hcl`) or in GitHub repository variables. The repository holds
+  only `*.example` files with placeholders.
+- Bucket names use a random suffix rather than the account ID.
+- `checks.yml` runs gitleaks (with extra rules in `.gitleaks.toml`) and
+  `scripts/check-public-safe.sh` on every push and PR; the same checks run as
+  pre-commit hooks locally.
+- Command output that shows account details (for example
+  `aws sts get-caller-identity`) stays in the terminal and is never pasted
+  into docs; task files describe results instead.
+
+## 8. Open questions and references
+
+### Open questions
+
+Settled on 2026-12-20: Rob's personal AWS account, $100 a month; one cheapest
+US region; sandbox and prod in one account; one public repo; GitHub-hosted M1;
+`ros-image-core` on `qemux86-64` for M1–M5; Claude Code drives the work.
+
+- [ ] **meta-ros branch.** ros/meta-ros has no `lyrical` branch. The build
+      branch's Wrynose config builds the `wrynose` branch, which contains
+      `meta-ros2-lyrical`. CI uses that by default; `META_ROS_URL` and
+      `META_ROS_REF` can point it at another branch or fork. Which branch
+      should be the default?
+- [ ] **Region.** Chosen in M0 from `scripts/aws/check-account.sh` output.
+- [ ] **ECR or GHCR** for the build image once runners are on AWS (D7).
+- [ ] Does the meta-ros DISTRO configuration still match enough of the Yocto
+      autobuilder's for the public mirror to give hits? T06 answers this.
+- [ ] arm64 CROPS: contribute multi-arch builds to crops/yocto-dockerfiles so
+      Graviton can be used later?
+- [ ] After two weeks of builds, is spend tracking under $100? If not, cut
+      instance size or seed frequency first.
+
+### References
+
+- [crops/poky-container](https://github.com/crops/poky-container): `--workdir` and user mapping
+- [crops/poky tags on Docker Hub](https://hub.docker.com/r/crops/poky/tags): amd64-only tags; `latest` equals `ubuntu-18.04`
+- [Yocto wiki: CROPS CLI containers tips](https://wiki.yoctoproject.org/wiki/TipsAndTricks/CropsCLIContainers)
+- [meta-ros build branch](https://github.com/ros/meta-ros/tree/build): kas configs, BUILD.md, ADVANCED.md
+- [OE4T tegra-demo-distro mirror_updates.bbclass](https://github.com/OE4T/tegra-demo-distro/blob/master/layers/meta-demo-ci/classes/mirror_updates.bbclass)
+- [Using AWS S3 for sstate and downloads mirrors](https://github.com/madisongh/tegra-test-distro/wiki/Using-AWS-S3-for-sstate-and-downloads-mirrors)
+- [github-aws-runners/terraform-aws-github-runner](https://github.com/github-aws-runners/terraform-aws-github-runner)
+- [Yocto: Setting up a Hash Equivalence Server](https://docs.yoctoproject.org/dev-manual/hashequivserver.html)
+- [Yocto: Shared State Signing](https://docs.yoctoproject.org/security-manual/sstate-signing.html)
+- [AWS: Spot Instance interruption notices](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html)
+- [aws4embeddedlinux-ci](https://github.com/aws4embeddedlinux/aws4embeddedlinux-ci)
+- [RidgeRun sstate-cache server builder](https://developer.ridgerun.com/wiki/index.php/RidgeRun_Yocto_Developer_Guide/Yocto_SState_Cache_Mirror_Server_Automation/Yocto_SState_Cache_Server_Builder)
+
+## 9. Monitoring progress and cost
+
+Details and setup steps are in [monitoring.md](monitoring.md).
+
+| What | Where | Milestone |
+| --- | --- | --- |
+| Spend against $100 | AWS Budgets alerts + forecast alert | M0 |
+| Unexpected spend | Cost Anomaly Detection, daily e-mail | M0 |
+| Spend by stack and agent | Cost Explorer grouped by `owner` and `env` tags | M2 |
+| Per-run results | GitHub job summary: sstate wanted/local/mirror/missed, duration, image digest | M1 (dry run), M5 (builds) |
+| Build health over time | CloudWatch dashboard: runner launches, Spot interruptions, job duration, sstate hit rate, bucket size by prefix | M3, M5 |
+| Project progress | `docs/status.json` feeding a dashboard of milestones, tests, hit rate and spend | M0 onward |
+
+## Changes from the original spec
+
+- Project renamed to ouroboros; one public repository
+  (`robwoolley/ouroboros`) instead of meta-ros plus a private infra repo.
+- Rob's personal AWS account instead of the Wind River CTO Office account;
+  the $100 cap stays, without a separate approval path.
+- Sandbox and production collapsed into one account, separated by
+  Terraform workspace and resource prefix; one cheapest US region.
+- The six phases became milestones M0–M8, with the CI system first: M1 is a
+  GitHub-hosted dry run, and real builds start at M5.
+- First target is `ros-image-core` (not a `desktop-full` image) on
+  `qemux86-64`, configured from the meta-ros `build` branch kas files.
+- Agent roles grouped into Claude Code subagents; every command explained.
+- Added the public-repository rules (7.4), test T13, the milestone and
+  task documents (5.2) and the monitoring section (9).
+- Runner labels, roles and prefixes renamed from `metaros-` to `ouroboros-`.
+- The build image goes to GHCR first; ECR is an open question for M2.
+- Container additions are staged: kas and zstd in M1, awscli in M2, boto3
+  in M4.
