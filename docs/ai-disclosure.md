@@ -9,7 +9,7 @@ Generative Tools in Contributions](https://github.com/openrobotics/osrf-policies
 
 | Tool | Provider | Model | Used for |
 | --- | --- | --- | --- |
-| Claude | Anthropic | Claude Opus 5.5 (`claude-opus-5-5`) | The initial planning session: specification, decisions, milestone and task documents, and the first drafts of the scripts, workflows and Terraform/OpenTofu files |
+| Claude | Anthropic | Claude Opus 5.5 (`claude-opus-5-5`) | The initial planning session and earlier design work: specification, decisions, milestone and task documents, the Spot-interruption scripts, and the first drafts of the other scripts, workflows and Terraform/OpenTofu files |
 | Claude Code | Anthropic | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | Orchestration and building from M0 task T0.4 onward, including the subagents in `.claude/agents/` |
 
 Subagents use the model their definition names, or the session's model if it
@@ -42,7 +42,8 @@ are planned and applied only with the maintainer's approval (see `CLAUDE.md`).
   same terms.
 - The build container derives from CROPS images that include GPL-2.0 scripts;
   the image label says so (D14).
-- The Spot-interruption scripts are imported from earlier design work by the
-  maintainer (D15).
+- The Spot-interruption scripts (`bb-spot.sh`, `spot-watch.sh`) were imported
+  from earlier design work, which was also generated with Claude Opus 5.5
+  (`claude-opus-5-5`) (D15).
 - No generated content is knowingly copied from third-party sources. If you
   find some, open an issue.
