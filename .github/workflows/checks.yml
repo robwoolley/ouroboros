@@ -56,3 +56,6 @@ jobs:
 
       - name: yamllint
         run: yamllint -s .
+
+      - name: Workflow hygiene (spec 7.1)
+        run: ci/scripts/check-workflows.sh
