@@ -126,9 +126,20 @@ for the runner that is already registered.
 
 ## Notes to confirm
 
-- `encrypt_boot` together with an `encrypted` launch mapping must be confirmed at
-  `packer validate`; drop one if the plugin rejects the pair. The `source_ami` and
-  `source_ami_name` tags use `{{ .SourceAMI }}` forms: verify at validate.
+- **Confirmed by `packer init` and `packer validate` (Packer 1.16.3):** plugin
+  `amazon` 1.8.4 exists and installs; the template is valid with `encrypt_boot`
+  together with an `encrypted` launch mapping, `imds_support = "v2.0"`, the
+  `metadata_options` block, `temporary_security_group_source_cidrs`, and a
+  `temporary_iam_instance_profile_policy_document` written as `Version` plus a
+  `Statement` block. The `source_ami` and `source_ami_name` tags use
+  `{{ .SourceAMI }}` and `{{ .SourceAMIName }}`, which exist in the plugin's
+  build-info template data (read in the 1.8.4 source). Validate does not call AWS.
+- **Still needs a real build:** that EC2 accepts the encryption settings together,
+  that Packer's temporary security group with the loopback source CIDR leaves no
+  usable inbound rule, that the temporary instance profile is enough for Session
+  Manager, and that the tag templates render in the created AMI.
+- The CROPS image is not baked into the AMI (Rob's decision): jobs pull it by
+  digest.
 - The SSM agent snap is kept from starting by a systemd drop-in
   (`ConditionPathExists=/nonexistent`, installed by `cleanup.sh`; Packer's running
   session is unaffected), and `ouroboros-start-runner` runs
