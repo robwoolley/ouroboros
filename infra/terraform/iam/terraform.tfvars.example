@@ -1,0 +1,17 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. Never commit the copy.
+region = "us-east-2"
+
+# Output bucket_name of the storage stack, same workspace:
+#   (cd ../storage && tofu output -raw bucket_name)
+cache_bucket_name = "ouroboros-sandbox-cache-xxxxxxxx"
+
+# Immutable GitHub ids (read-only):
+#   gh api repos/OWNER/REPO --jq .id
+#   gh api repos/OWNER/REPO --jq .owner.id
+github_repository_id = "0000000"
+github_owner_id      = "0000000"
+
+# github_owner       = "robwoolley"
+# github_repo        = "ouroboros"
+# write_workflow_files = ["build.yml", "cache-seed.yml"]
+# prune_workflow_file  = "sstate-prune.yml"
