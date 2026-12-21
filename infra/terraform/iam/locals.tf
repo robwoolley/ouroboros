@@ -18,8 +18,13 @@ locals {
   )
 
   repo_full = "${var.github_owner}/${var.github_repo}"
-  sub_main  = "repo:${local.repo_full}:ref:refs/heads/main"
-  sub_pr    = "repo:${local.repo_full}:pull_request"
+
+  # Immutable-subject form only: this repository has use_immutable_subject
+  # enabled, so sub is repo:OWNER@OWNER_ID/REPO@REPO_ID:... (the mutable form
+  # is deliberately not accepted).
+  sub_repo = "repo:${var.github_owner}@${var.github_owner_id}/${var.github_repo}@${var.github_repository_id}"
+  sub_main = "${local.sub_repo}:ref:refs/heads/main"
+  sub_pr   = "${local.sub_repo}:pull_request"
 
   wf_prefix           = "${local.repo_full}/.github/workflows"
   write_workflow_refs = [for f in var.write_workflow_files : "${local.wf_prefix}/${f}@refs/heads/main"]

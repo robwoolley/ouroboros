@@ -479,3 +479,4 @@ Details and setup steps are in [monitoring.md](monitoring.md).
 - Cache writes are limited to `main` and the seed job (D20), and fork PRs get no
   AWS credentials (D21); the roles and test T03 were reworded to match.
 - The bucket name and role ARNs are repository secrets, not variables (D22): GitHub prints variable values unmasked in public logs.
+- OIDC trust policies match the immutable `sub` form with the repository and owner IDs (D23), found when the T2.4 smoke job was first refused.
