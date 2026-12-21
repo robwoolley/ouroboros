@@ -3,4 +3,5 @@
 output "webhook_endpoint" {
   description = "URL to set as the GitHub App's webhook URL (T3.1)."
   value       = module.runners.webhook.endpoint
+  sensitive   = true # keeps it out of logs; read with: tofu output -raw webhook_endpoint
 }
