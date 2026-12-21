@@ -163,3 +163,26 @@ for the runner that is already registered.
 
 The build, the start script against a real module config, the NVMe unit on an
 instance-store host, and the `DOCKER-USER` rule on a real host. T3.7 covers them.
+
+## Notes from the first real build
+
+- The first successful build took about 33 minutes and produced a private,
+  encrypted, 50 GiB AMI with no launch permissions.
+- **Credentials can expire mid-build.** Packer's `amazon` plugin (1.8.4) cannot
+  read an `aws login` profile, so the build was run with short-lived credentials
+  exported by `aws configure export-credentials --format env` for that one
+  command. Those credentials expired before the end, so Packer could not wait
+  for the AMI or delete its temporary instance, security group, key pair, IAM
+  role and instance profile, or close its SSM session. Run the build with fresh
+  credentials, then check for leftovers: `aws ec2 describe-instances`,
+  `describe-key-pairs`, `describe-security-groups`, `aws iam list-roles` and
+  `list-instance-profiles` for names starting with `packer`, and
+  `aws ssm describe-sessions --state Active`.
+- **To fix at the next rebuild:** the AMI's `ImdsSupport` came out empty
+  (`imds_support = "v2.0"` did not register; the runners' launch template sets
+  IMDSv2 and hop limit 1 at launch, so this is not a hole), and the
+  `source_ami` and `source_ami_name` tags did not render.
+- The variables reach the provisioners through `{{ .Vars }}` in
+  `execute_command`; a custom `execute_command` ignores `environment_vars`
+  without it.
+
