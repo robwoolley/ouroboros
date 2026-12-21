@@ -14,8 +14,10 @@
 # Any other word is an error; a word starting with - is named as an unknown
 # option. Also checks that the digest-pin case block calls die, and that the
 # secret deny (`continue`) comes before the allow-list (`env_args+=`).
-# Limits: a word-level scan, not a shell parser. Exit 0 clean, 1 on a
-# violation, 2 on bad usage.
+# Limits: a word-level scan, not a shell parser. It stops accidental loosening
+# and casual edits, not a deliberate adversary: a deliberate change to
+# crops-run.sh is visible in the diff and goes through security review.
+# Exit 0 clean, 1 on a violation, 2 on bad usage.
 set -euo pipefail
 
 file="${1:-ci/scripts/crops-run.sh}"
@@ -142,9 +144,27 @@ expected_mentions='tty_args=()
 mentions="$(grep -E 'tty_args|env_args' <<<"${rest//"$env_block"/}" || true)"
 [[ "$mentions" == "$expected_mentions" ]] ||
   fail "tty_args/env_args may only be set by 'tty_args=()', '[ -t 1 ] && tty_args=(-t)' and the allow-list block; found: $mentions"
-if grep -q -E 'docker[[:space:]]*\(\)|function[[:space:]]+docker|alias[[:space:]]+docker|DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG|DOCKER_OPTS|PATH=' <<<"$rest"; then
-  fail "docker may not be redefined or redirected (function, alias, DOCKER_*, PATH=)"
+# Outside the docker run statement and the allow-list loop (which needs read):
+outside="${rest//"$env_block"/}"
+outside="${outside//"$pin_block"/}"
+w='(^|[^[:alnum:]_.-])'   # word start
+e='([^[:alnum:]_-]|$)'    # word end
+forbidden="${w}(eval|source|declare|typeset|mapfile|readarray|hash|enable|trap|alias|expand_aliases|docker_aliases)${e}"
+forbidden+="|^[[:space:]]*\\.[[:space:]]|${w}export[[:space:]]+-f|printf[[:space:]]+-v|${w}read[[:space:]]+-[a-zA-Z]*a"
+forbidden+="|${w}command[[:space:]]+-[a-zA-Z]*p|BASH_FUNC|BASH_ENV|PATH\\+?=|DOCKER_[A-Z_]*"
+forbidden+="|docker[[:space:]]*\\(\\)|function[[:space:]]+docker"
+if hit="$(grep -n -E -- "$forbidden" <<<"$outside")"; then
+  fail "forbidden construct outside the docker run statement (redefines docker, hides code or changes variables): ${hit%%$'\n'*}"
 fi
+# CROPS_IMAGE is never assigned; WORKDIR only by the one top-level line.
+wd_line='WORKDIR="$(cd "$WORKDIR" && pwd -P)"'
+assign='(CROPS_IMAGE|WORKDIR)(\[[^]]*\])?(\+|:)?='
+naming="${w}(read|printf|declare|typeset|local|readonly|export|unset|mapfile|readarray|getopts|let)[[:space:]]([^|;&]*[[:space:]])?(CROPS_IMAGE|WORKDIR)${e}"
+bad="$(grep -E -- "$assign|$naming" <<<"$outside" | grep -v -F -x -e "$wd_line" || true)"
+if [[ -n "$bad" ]]; then
+  fail "CROPS_IMAGE and WORKDIR may not be assigned here (only: $wd_line): ${bad%%$'\n'*}"
+fi
+[[ "$(grep -c -F -x -e "$wd_line" <<<"$code" || true)" == "1" ]] || fail "the WORKDIR line '$wd_line' must appear exactly once"
 
 if ((rc)); then
   echo "crops-run.sh guard failed" >&2
