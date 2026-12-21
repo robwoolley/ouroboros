@@ -30,7 +30,7 @@ AWS credentials without any stored key.
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
 | T2.1 Storage stack: cache bucket, network, S3 gateway endpoint | infra | done | [T2.1](T2.1-storage-stack.md) |
-| T2.2 IAM stack: GitHub OIDC provider and roles | infra | drafted | [T2.2](T2.2-iam-oidc-stack.md) |
+| T2.2 IAM stack: GitHub OIDC provider and roles | infra | done | [T2.2](T2.2-iam-oidc-stack.md) |
 | T2.3 awscli v2 in the build image | container-build | drafted | [T2.3](T2.3-awscli-in-image.md) |
 | T2.4 OIDC smoke job in dry-run.yml | workflows | drafted | [T2.4](T2.4-oidc-smoke-job.md) |
 | T2.5 Cost allocation tags and cost estimate | orchestrator | drafted | [T2.5](T2.5-cost-tags-and-estimate.md) |
