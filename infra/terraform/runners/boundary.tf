@@ -71,10 +71,11 @@ data "aws_iam_policy_document" "boundary" {
 
   # SecureString parameters use the AWS-managed SSM key; the module grants no
   # kms itself and relies on that key's policy. A boundary that left kms out
-  # could block it, so allow decrypt and data keys through SSM only.
+  # could block it, so allow decrypt, encrypt (scale-up writes the JIT config with
+  # ssm:PutParameter) and data keys through SSM only.
   statement {
     sid       = "SsmManagedKeyViaSsm"
-    actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
+    actions   = ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"]
     resources = ["arn:${local.part}:kms:${var.region}:${local.acct}:key/*"]
 
     condition {

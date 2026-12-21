@@ -94,7 +94,8 @@ tofu plan -out="$TMPDIR/runners.tfplan"              # saved plan holds secrets:
 `tofu apply` is Rob's step, only after the AMI exists (T3.2) and he has read the
 plan. Apply with `allow_placeholder_ami` is refused: a `local-exec` guard
 (`placeholder_ami_apply_block`, which the module depends on) exits 1 at apply, before
-anything is created; a plan still works. Before the first Spot launch the
+anything is created; a plan still works. Never use `-target` with the placeholder AMI:
+a targeted apply of an inner module resource may skip the guard. Before the first Spot launch the
 account needs the Spot service-linked role (this account had none when checked):
 `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`, or
 `-var create_spot_service_linked_role=true`.
