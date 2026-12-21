@@ -1,0 +1,6 @@
+[Unit]
+Description=Power off the host after its maximum lifetime (accident bound)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ouroboros-watchdog

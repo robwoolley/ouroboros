@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# ouroboros-nvme-setup - format and mount the instance-store NVMe at /mnt/nvme,
+# owned by the runner user, so the build workdir can live there (T3.2).
+#
+# One disk: formatted directly. Several: RAID 0 (md). No instance-store disk
+# (for example a type without NVMe): log it and leave /mnt/nvme as a plain
+# directory on the root volume, so the host still works for small jobs.
+# Runs as root at every boot, before the runner starts; instance-store contents
+# do not survive a stop, and a host is used for one job, so it always formats
+# afresh.
+
+set -euo pipefail
+
+# shellcheck source=/dev/null
+. /etc/ouroboros/runner.env
+MOUNT=/mnt/nvme
+
+log() { echo "ouroboros-nvme-setup: $*"; }
+
+install -d -m 0755 "$MOUNT"
+
+if mountpoint -q "$MOUNT"; then
+    log "$MOUNT is already mounted; nothing to do"
+    exit 0
+fi
+
+# Instance-store NVMe disks report this model string; EBS volumes report
+# "Amazon Elastic Block Store". Retry up to about 30 s in case udev is late.
+devices=()
+for attempt in $(seq 1 15); do
+    devices=()
+    while read -r name model; do
+        if [ "$model" = "Amazon EC2 NVMe Instance Storage" ]; then
+            devices+=("/dev/$name")
+        fi
+    done < <(lsblk -dno NAME,MODEL | sed -E 's/^(\S+)\s+/\1 /')
+    [ "${#devices[@]}" -gt 0 ] && break
+    # Only wait if the instance type could have instance store (an NVMe device exists).
+    [ "$attempt" -ge 3 ] && ! lsblk -dno NAME | grep -q '^nvme' && break
+    sleep 2
+done
+
+if [ "${#devices[@]}" -eq 0 ]; then
+    log "PATH TAKEN: no instance-store NVMe disk found after retries; using the root volume for $MOUNT"
+    chown "$RUNNER_USER:$RUNNER_USER" "$MOUNT"
+    exit 0
+fi
+
+target="${devices[0]}"
+if [ "${#devices[@]}" -gt 1 ]; then
+    log "creating RAID 0 over ${#devices[@]} disks"
+    mdadm --create /dev/md0 --run --force --level=0 --raid-devices="${#devices[@]}" "${devices[@]}"
+    target=/dev/md0
+fi
+
+log "formatting $target"
+mkfs.xfs -f -q "$target"
+mount -o noatime,nodiratime "$target" "$MOUNT"
+chown "$RUNNER_USER:$RUNNER_USER" "$MOUNT"
+chmod 0755 "$MOUNT"
+log "PATH TAKEN: mounted $target at $MOUNT"

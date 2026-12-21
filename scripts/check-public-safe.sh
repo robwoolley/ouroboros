@@ -41,8 +41,9 @@ check "personal home directory path" '/home/[a-z][a-z0-9_-]*/|/Users/[A-Za-z][A-
       '/home/(runner|pokyuser|yoctouser|usersetup|ubuntu|ec2-user|user|you)/'
 check "e-mail address" '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' \
       '(noreply|users\.noreply\.github\.com|example\.(com|org)|@sha256|git@github\.com|@v[0-9])'
+# 099720109477 is Canonical's public AMI owner id (not an account of ours).
 check "12-digit AWS account ID" '(^|[^0-9])[0-9]{12}([^0-9]|$)' \
-      '(123456789012|sha256|[0-9a-f]{40}|[0-9]{13,})'
+      '(123456789012|099720109477|sha256|[0-9a-f]{40}|[0-9]{13,})'
 
 if [ "$status" = 0 ]; then
     echo "public-safety check: clean"

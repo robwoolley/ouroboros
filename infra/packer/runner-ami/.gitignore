@@ -1,0 +1,6 @@
+# Packer cache and local variable values (real values never go in git).
+packer_cache/
+*.pkrvars.hcl
+!*.pkrvars.hcl.example
+manifest.json
+crash.log

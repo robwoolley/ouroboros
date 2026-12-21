@@ -1,0 +1,13 @@
+[Unit]
+Description=Format and mount the instance-store NVMe at /mnt/nvme
+After=local-fs.target systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+Before=docker.service ouroboros-start-runner.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ouroboros-nvme-setup
+
+[Install]
+WantedBy=multi-user.target

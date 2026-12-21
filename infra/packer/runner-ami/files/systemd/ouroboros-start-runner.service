@@ -1,0 +1,20 @@
+[Unit]
+Description=Fetch the JIT config and run the ephemeral GitHub Actions runner
+After=network-online.target cloud-init.service docker.service ouroboros-nvme.service ouroboros-docker-user-fw.service
+Wants=network-online.target
+Requires=docker.service ouroboros-nvme.service ouroboros-docker-user-fw.service
+
+[Service]
+# Root only to read the configuration and delete the SSM parameter; the script
+# drops to the runner user (setpriv) before it starts the runner.
+Type=simple
+User=root
+ExecStart=/usr/local/sbin/ouroboros-start-runner
+Restart=no
+# The script never prints the configuration; messages go to the journal and the console (no interactive way in).
+StandardOutput=journal+console
+StandardError=journal+console
+SyslogIdentifier=ouroboros-start-runner
+
+[Install]
+WantedBy=multi-user.target
