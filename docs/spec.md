@@ -366,7 +366,7 @@ Production changes go through Rob.
 - Everything in one region; no cross-region replication or transfer
 - Runner pools capped with `runners_maximum_count`: 2 Spot, 1 on-demand to start
 - Job `timeout-minutes`: 90 for the dry run, 120 for PR builds, 480 for seed builds
-- A hard maximum instance lifetime (a host watchdog and `terminate` on shutdown), because a job's own timeout is set by the workflow file and the caps alone do not bound spend (2 Spot plus 1 on-demand running all month would cost about $1,000)
+- A maximum instance lifetime for hung or accidental jobs (a root-owned host watchdog and `terminate` on shutdown; a malicious workflow could disable it, so the bound against that is sole write access and the running-hours alarm, D26), because a job's own timeout is set by the workflow file and the caps alone do not bound spend (2 Spot plus 1 on-demand running all month would cost about $1,000)
 - No NAT gateway; S3 traffic only through the gateway endpoint
 - S3 lifecycle rules only on `logs/` (30 days) and `manifests/` (180 days),
   never on `sstate/` (the pruner owns that)
