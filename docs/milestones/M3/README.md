@@ -21,6 +21,12 @@ builds and an on-demand pool for retries, scaling to zero when idle.
   group, NVMe instance store formatted (RAID 0 if several) at `/mnt/nvme`,
   owned by the runner user.
 - Fork PRs need approval before running on self-hosted runners.
+- Instance metadata and the container (from T2.3): host networking lets build
+  code reach the metadata service and fetch the instance role's credentials
+  (a hop limit does not help). Block that address from the container (bridge
+  network plus a firewall rule that still lets `spot-watch.sh` read the
+  interruption paths) or record the trade-off in a decision, and keep the
+  instance role minimal.
 - First CloudWatch dashboard and alarms (monitoring.md).
 
 ## Planned tasks

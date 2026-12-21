@@ -67,6 +67,7 @@ jobs:
           ci/scripts/crops-run.sh kas --version
           ci/scripts/crops-run.sh bitbake --version 2>/dev/null || echo "bitbake comes from the layers, not the image: expected"
           ci/scripts/crops-run.sh zstd --version
+          ci/scripts/crops-run.sh aws --version
           ci/scripts/crops-run.sh python3 -c 'import websockets'
           test "$(ci/scripts/crops-run.sh git config --system --get safe.directory)" = "*"
           ci/scripts/crops-run.sh sh -c 'id -u > uid-inside; touch x'
