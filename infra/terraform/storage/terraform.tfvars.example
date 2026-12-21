@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. Never commit the copy.
+region = "us-east-2"
+# vpc_cidr = "10.42.0.0/16"
+# az_count = 2
