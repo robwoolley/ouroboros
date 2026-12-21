@@ -1,6 +1,6 @@
 # M2: AWS foundations
 
-Status: in_progress · Gate: the dry-run job assumes `ouroboros-ci-read` through OIDC and lists the cache bucket; a fork-PR-style token cannot write (T03, S3 part)
+Status: in_progress · Gate: the dry-run job assumes `ouroboros-ci-read` through OIDC and lists the cache bucket; a same-repo PR job holding the read role is refused a write with `AccessDenied` (T03, S3 part); fork PRs get no credentials (D21)
 
 ## Objective
 

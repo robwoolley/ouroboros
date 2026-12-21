@@ -91,7 +91,7 @@ flowchart LR
     crops[CROPS container<br/>kas + bitbake via bb-spot.sh]
   end
   crops -->|1. sstate + downloads| cdn[Yocto sstate CDN<br/>+ hashserv.yoctoproject.org]
-  crops -->|2. read; trusted jobs write| s3[(Private S3 bucket<br/>sstate/ downloads/ manifests/ logs/)]
+  crops -->|2. read; main and seed jobs write| s3[(Private S3 bucket<br/>sstate/ downloads/ manifests/ logs/)]
   crops -->|image pull| ghcr[GHCR: crops-ci image]
   s3 ---|gateway endpoint, no NAT| runner
 ```
@@ -125,8 +125,7 @@ consumes it.
   python3-websockets and refreshes the Ubuntu packages; awscli v2 arrives in
   M2 and boto3 in M4. The image goes to GHCR
   (`ghcr.io/robwoolley/ouroboros/crops-ci`), tagged with the git SHA, and is
-  always used by digest. Whether to also mirror it to ECR is decided in M2
-  (decision D7).
+  always used by digest; it is not mirrored to ECR (D7).
 - **User mapping:** start with `--workdir=<workdir>`. The container takes
   the UID and GID of the workdir's owner for its user
   ([poky-container](https://github.com/crops/poky-container)), so the
@@ -208,11 +207,11 @@ repository.
 
 | Prefix | Written by | Read by |
 | --- | --- | --- |
-| `sstate/` | trusted jobs via mirror_updates | all jobs |
-| `downloads/` | trusted jobs via mirror_updates | all jobs |
-| `manifests/<release>/<distro>/<branch>/<run-id>.txt.zst` | every successful trusted job | pruner |
+| `sstate/` | main and seed jobs via mirror_updates | all jobs |
+| `downloads/` | main and seed jobs via mirror_updates | all jobs |
+| `manifests/<release>/<distro>/<branch>/<run-id>.txt.zst` | every successful main or seed job | pruner |
 | `logs/<run-id>/` | every job | people, pruner report |
-| `hashserv/db.sqlite.zst` | trusted jobs (phase 1) | all jobs |
+| `hashserv/db.sqlite.zst` | main and seed jobs (phase 1) | all jobs |
 | `hashserv/backup/<date>.sqlite.zst` | hashserv host, daily (later) | restore only |
 
 Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
