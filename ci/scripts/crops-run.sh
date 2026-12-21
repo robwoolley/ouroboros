@@ -15,6 +15,11 @@
 #   KAS_* DL_DIR SSTATE_DIR BB_* TARGET META_ROS_URL META_ROS_REF
 #   SPOT_FORCE_AFTER CI GITHUB_* RUNNER_* AWS_* (AWS_* is used from M2 on)
 #
+# Tokens are never passed, even when the name matches the list above: any
+# ACTIONS_* variable and any name ending in _TOKEN or containing _TOKEN_
+# (GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN, ACTIONS_ID_TOKEN_REQUEST_*, ...).
+# Build code from pull requests runs in the container.
+#
 # Why not the GitHub Actions "container:" key? It replaces the image's
 # entrypoint, which skips the CROPS user setup and leaves bitbake running as
 # root (spec section 3.1). This script keeps the entrypoint.
@@ -40,6 +45,11 @@ WORKDIR="$(cd "$WORKDIR" && pwd -P)"
 # environment, so no host secret reaches the container by accident.
 env_args=()
 while IFS='=' read -r name _; do
+    # Deny first: tokens match GITHUB_* or AWS_* but must never reach the
+    # container, because build code from pull requests runs there.
+    case "$name" in
+        ACTIONS_*|*_TOKEN|*_TOKEN_*) continue ;;
+    esac
     case "$name" in
         KAS_*|DL_DIR|SSTATE_DIR|BB_*|TARGET|META_ROS_URL|META_ROS_REF|\
         SPOT_FORCE_AFTER|SPOT_FLAG|CI|GITHUB_*|RUNNER_*|AWS_*)
