@@ -15,6 +15,11 @@ finished tasks, exits 75, and the retry finishes on on-demand.
   container cannot reach the metadata service) and writes a flag file in the
   workdir that `bb-spot.sh` reads; adapt both scripts and their tests, and
   start `spot-watch.sh` from the runner AMI or the job's host-side step.
+  Harden it while moving: `curl --max-time` on every metadata call (a dropped
+  packet can hang a call for the TCP timeout), and a visible warning at startup
+  if the token cannot be fetched, because after T3.4 the copy still started by
+  `bb-spot.sh` inside the container fails open and silently (it cannot read the
+  metadata service and so never signals an interruption).
 - AWS Fault Injection Service action
   `aws:ec2:send-spot-instance-interruptions` on a sandbox runner mid-build.
 

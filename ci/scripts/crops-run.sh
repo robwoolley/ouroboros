@@ -20,9 +20,8 @@
 # name that is ACTIONS_*, or contains TOKEN, SECRET, PASSWORD or CREDENTIAL,
 # or ends in _KEY or KEY_ID, is skipped (GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN,
 # AWS_SESSION_TOKEN, AWS_SECRET_ACCESS_KEY, AWS_ACCESS_KEY_ID, ...). AWS
-# credentials are never passed through the environment; the container gets
-# them, if ever, by another route decided in M2. Build code from pull
-# requests runs in the container.
+# credentials never enter the container (D19, D22): AWS steps run on the host,
+# authenticated by OIDC. Build code from pull requests runs in the container.
 #
 # Requires bash 4.4 or later (empty arrays under set -u are guarded below).
 #
@@ -65,14 +64,19 @@ while IFS= read -r -d '' entry; do
     esac
 done < <(env -0)
 
-# --network host lets spot-watch.sh reach the EC2 metadata service (IMDS) on
-# Spot runners; on GitHub-hosted runners it simply uses the host network.
+# Network: the container uses Docker's default bridge network (D24). With the
+# runners' IMDS hop limit of 1, the extra hop through the bridge means build
+# code in the container cannot reach the instance metadata service.
+# spot-watch.sh runs on the host (M6), not in the container.
+# Guard: never add --network host, --privileged, --cap-add NET_ADMIN or
+# NET_RAW, a mount of /var/run/docker.sock, or a mount of /proc to the docker
+# run below; each would let build code get around this. The security review
+# and ci/scripts/check-crops-run.sh check for them.
 # Add -t only when we have a terminal, so CI logs stay clean.
 tty_args=()
 [ -t 1 ] && tty_args=(-t)
 
 exec docker run --rm ${tty_args[@]+"${tty_args[@]}"} \
-    --network host \
     --volume "$WORKDIR:$WORKDIR" \
     --workdir "$WORKDIR" \
     ${env_args[@]+"${env_args[@]}"} \
