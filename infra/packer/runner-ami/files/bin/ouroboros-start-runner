@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# ouroboros-start-runner - start the preinstalled GitHub Actions runner (T3.2).
+#
+# Based on upstream images/start-runner.sh and modules/runners/templates/
+# start-runner.sh of github-aws-runners/terraform-aws-github-runner at the tag
+# recorded in README.md (the module sets enable_userdata=false, so the AMI
+# carries this logic). Re-diff against upstream on every module bump: this script
+# is coupled to the module's instance tags and SSM path layout:
+#   tag   ghr:ssm_config_path          -> path holding the parameters below
+#   param <config_path>/run_as         user to run the runner as
+#   param <config_path>/agent_mode     must be "ephemeral"
+#   param <config_path>/enable_jit_config  must be "true"
+#   param <config_path>/token_path     <token_path>/<instance-id> is the JIT config
+#
+# Runs as root under systemd (ouroboros-start-runner.service). Handling of the
+# JIT config, which is a credential for registering one runner:
+#   - read into a shell variable only; never printed, never put in argv, never
+#     written to a file (and so never under /mnt/nvme or the job workdir);
+#   - the SSM parameter is deleted straight after reading;
+#   - handed to the runner as ACTIONS_RUNNER_INPUT_JITCONFIG in its environment
+#     (the runner reads it and removes it from its own environment block);
+#   - the runner is started as the unprivileged runner user with setpriv, so it
+#     does not inherit root;
+#   - no "set -x", and nothing from the SSM response is logged.
+# The script exits when the runner exits, then terminates the instance (the
+# runner is ephemeral and takes one job) and powers off as a fallback.
+
+set -euo pipefail
+
+IMDS=http://169.254.169.254
+RUNNER_DIR=/opt/actions-runner
+export AWS_PAGER=""
+
+log() { echo "ouroboros-start-runner: $*"; }
+
+# Fail closed: from the start, any early exit (no IMDS token, unreadable identity,
+# missing configuration) ends the instance. Only the explicit manual opt-out below
+# switches this off.
+terminate_on_exit=1
+instance_id=""
+region=""
+
+cleanup() {
+    local rc=$?
+    # Never leave the credential in this process's environment past this point.
+    unset ACTIONS_RUNNER_INPUT_JITCONFIG config || true
+    if [ "$terminate_on_exit" = 1 ]; then
+        if [ "$rc" -ne 0 ]; then
+            log "runner start failed (exit $rc)"
+        fi
+        if [ -n "$instance_id" ] && [ -n "$region" ]; then
+            log "terminating this instance"
+            aws ec2 terminate-instances --instance-ids "$instance_id" --region "$region" >/dev/null || true
+        fi
+        # The launch template terminates on shutdown, so power-off also ends it.
+        systemctl --no-block poweroff || true
+    fi
+}
+trap cleanup EXIT
+
+imds_token() {
+    curl -fsS --max-time 5 -X PUT "$IMDS/latest/api/token" \
+        -H "X-aws-ec2-metadata-token-ttl-seconds: 300"
+}
+
+imds_get() {
+    curl -fsS --max-time 5 -H "X-aws-ec2-metadata-token: $token" "$IMDS/latest/$1"
+}
+
+token=""
+for _ in $(seq 1 40); do
+    token="$(imds_token 2>/dev/null || true)"
+    [ -n "$token" ] && break
+    sleep 5
+done
+[ -n "$token" ] || { log "could not get an IMDSv2 token"; exit 1; }
+
+instance_id="$(imds_get meta-data/instance-id)"
+region="$(imds_get dynamic/instance-identity/document | jq -r .region)"
+ami_id="$(imds_get meta-data/ami-id)"
+instance_type="$(imds_get meta-data/instance-type)"
+az="$(imds_get meta-data/placement/availability-zone)"
+log "instance $instance_id in $region"
+
+# Instance tags: from IMDS if instance metadata tags are enabled on the launch
+# template, otherwise from the EC2 API (needs ec2:DescribeTags on the role).
+get_tag() {
+    local key="$1" value=""
+    value="$(imds_get "meta-data/tags/instance/$key" 2>/dev/null || true)"
+    if [ -z "$value" ]; then
+        value="$(aws ec2 describe-tags --region "$region" \
+            --filters "Name=resource-id,Values=$instance_id" "Name=key,Values=$key" \
+            --query 'Tags[0].Value' --output text 2>/dev/null || true)"
+        if [ "$value" = "None" ]; then value=""; fi
+    fi
+    echo "$value"
+}
+
+ssm_config_path=""
+for _ in $(seq 1 12); do
+    ssm_config_path="$(get_tag ghr:ssm_config_path)"
+    [ -n "$ssm_config_path" ] && break
+    sleep 5
+done
+if [ -z "$ssm_config_path" ]; then
+    # Not started by the module. A hand-launched test host must opt out
+    # explicitly: the file /etc/ouroboros/allow-untagged (absent from the AMI) or
+    # the instance tag ouroboros:manual=true. Without a marker, end the instance.
+    if [ -e /etc/ouroboros/allow-untagged ] || [ "$(get_tag ouroboros:manual)" = "true" ]; then
+        log "no ghr:ssm_config_path tag but manual opt-out present; doing nothing"
+        terminate_on_exit=0
+        exit 0
+    fi
+    log "no ghr:ssm_config_path tag and no manual opt-out; ending this instance"
+    exit 1
+fi
+
+params="$(aws ssm get-parameters-by-path --path "$ssm_config_path" --region "$region" \
+    --query 'Parameters[*].{Name:Name,Value:Value}' --output json)"
+param() {
+    echo "$params" | jq -r --arg n "$ssm_config_path/$1" '[.[] | select(.Name == $n) | .Value][0] // empty'
+}
+run_as="$(param run_as)"
+agent_mode="$(param agent_mode)"
+enable_jit_config="$(param enable_jit_config)"
+token_path="$(param token_path)"
+unset params
+
+# This AMI supports ephemeral JIT runners only (spec 7.1).
+if [ "$agent_mode" != "ephemeral" ] || [ "$enable_jit_config" != "true" ]; then
+    log "unsupported configuration (need agent_mode=ephemeral and enable_jit_config=true)"
+    exit 1
+fi
+[ -n "$token_path" ] || { log "no token_path parameter"; exit 1; }
+# shellcheck source=/dev/null
+[ -n "$run_as" ] || run_as="$(. /etc/ouroboros/runner.env; echo "$RUNNER_USER")"
+case "$run_as" in
+    root | '' | -* | *[!a-z0-9_-]*) log "refusing to run the runner as '$run_as'"; exit 1 ;;
+esac
+id -- "$run_as" >/dev/null 2>&1 || { log "user $run_as does not exist"; exit 1; }
+[ "$(id -u -- "$run_as")" != 0 ] || { log "refusing to run as uid 0"; exit 1; }
+
+# Fetch the JIT config. It appears shortly after launch; wait up to ten minutes.
+config=""
+for _ in $(seq 1 300); do
+    config="$(aws ssm get-parameter --name "$token_path/$instance_id" --with-decryption \
+        --query Parameter.Value --output text --region "$region" 2>/dev/null || true)"
+    [ -n "$config" ] && [ "$config" != "None" ] && break
+    config=""
+    sleep 2
+done
+[ -n "$config" ] || { log "JIT config did not appear in time"; exit 1; }
+log "got the runner configuration; deleting the parameter"
+aws ssm delete-parameter --name "$token_path/$instance_id" --region "$region" >/dev/null
+
+home_dir="$(getent passwd -- "$run_as" | cut -d: -f6)"
+chown -R "$run_as:" "$RUNNER_DIR"
+
+info_arch="$(uname -m)"
+info_os="$(lsb_release -ds 2>/dev/null || echo Linux)"
+cat > "$RUNNER_DIR/.setup_info" <<EOL
+[
+  {
+    "group": "Operating System",
+    "detail": "Distribution: $info_os\\nArchitecture: $info_arch"
+  },
+  {
+    "group": "Runner Image",
+    "detail": "AMI id: $ami_id"
+  },
+  {
+    "group": "EC2",
+    "detail": "Instance type: $instance_type\\nAvailability zone: $az"
+  }
+]
+EOL
+chown "$run_as:" "$RUNNER_DIR/.setup_info"
+chmod 0644 "$RUNNER_DIR/.setup_info"
+
+log "starting the runner as $run_as"
+cd "$RUNNER_DIR"
+export ACTIONS_RUNNER_INPUT_JITCONFIG="$config"
+unset config
+export HOME="$home_dir" USER="$run_as" LOGNAME="$run_as"
+unset AWS_PAGER
+umask 022
+# setpriv switches uid, gid and supplementary groups (including docker) and
+# keeps the environment; there is no argv copy of the configuration.
+set +e
+setpriv --reuid="$run_as" --regid="$run_as" --init-groups --no-new-privs -- ./run.sh
+rc=$?
+set -e
+unset ACTIONS_RUNNER_INPUT_JITCONFIG
+log "runner finished (exit $rc)"
+exit 0

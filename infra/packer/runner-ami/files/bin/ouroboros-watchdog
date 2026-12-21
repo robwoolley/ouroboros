@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# ouroboros-watchdog - power the host off after MAX_MINUTES of uptime (T3.2).
+#
+# ACCIDENT BOUND ONLY. The module has no maximum instance lifetime, and the
+# launch template terminates the instance on shutdown, so this ends a hung or
+# runaway job. It does NOT stop a malicious workflow: the runner user is in the
+# docker group, which is root-equivalent, so a privileged container can stop this
+# timer. The bound against that is sole write access (D26) and the T3.6
+# running-hours alarm.
+#
+# Root-owned script and config; run every few minutes by ouroboros-watchdog.timer.
+
+set -euo pipefail
+
+# shellcheck source=/dev/null
+. /etc/ouroboros/watchdog.env
+
+case "${MAX_MINUTES:-}" in
+    '' | *[!0-9]*) echo "ouroboros-watchdog: invalid MAX_MINUTES" >&2; exit 1 ;;
+esac
+
+read -r up _ < /proc/uptime
+up_minutes=$(( ${up%.*} / 60 ))
+
+if [ "$up_minutes" -ge "$MAX_MINUTES" ]; then
+    echo "ouroboros-watchdog: uptime ${up_minutes} min >= ${MAX_MINUTES} min; powering off"
+    systemctl poweroff
+fi

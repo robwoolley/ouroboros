@@ -1,0 +1,10 @@
+# Copy to runner-ami.pkrvars.hcl (git-ignored) and fill in. Values come from
+# the storage stack's outputs (tofu output, run by Rob).
+region    = "REGION"
+vpc_id    = "vpc-00000000000000000"
+subnet_id = "subnet-00000000000000000"
+
+# env                  = "sandbox"
+# owner                = "runner-ami"
+# build_instance_type  = "m6id.large"
+# watchdog_max_minutes = 540

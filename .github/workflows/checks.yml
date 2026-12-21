@@ -52,7 +52,11 @@ jobs:
         run: actionlint
 
       - name: shellcheck
-        run: git ls-files '*.sh' | xargs shellcheck
+        run: |
+          { git ls-files '*.sh'; git ls-files 'infra/packer/runner-ami/files/bin/*'; } | sort -u | xargs shellcheck
+
+      - name: Runner AMI version pins
+        run: infra/packer/runner-ami/check-versions.sh
 
       - name: yamllint
         run: yamllint -s .

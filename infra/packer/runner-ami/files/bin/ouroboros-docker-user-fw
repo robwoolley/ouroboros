@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# ouroboros-docker-user-fw - second layer for D24 (T3.2).
+#
+# Drops traffic that containers forward to the instance metadata address, in
+# Docker's DOCKER-USER chain (which Docker evaluates before its own rules for
+# forwarded traffic). The IMDS hop limit of 1 is the first layer. The host's own
+# traffic does not pass through FORWARD, so the host still reads IMDS.
+#
+# Scope: it protects the unprivileged build container only. A privileged
+# container, or anything in the docker group, can remove the rule (D26).
+#
+# Runs as root after docker.service, at every boot and whenever Docker
+# restarts (the unit is PartOf=docker.service). Idempotent. Nothing is
+# persisted to disk and no extra service listens anywhere.
+
+set -euo pipefail
+
+IMDS4=169.254.169.254
+IMDS6=fd00:ec2::254
+
+wait_for_chain() {
+    local tool="$1" i
+    for i in $(seq 1 60); do
+        if "$tool" -n -L DOCKER-USER >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+add_rule() {
+    local tool="$1" addr="$2"
+    if ! "$tool" -C DOCKER-USER -d "$addr" -j DROP 2>/dev/null; then
+        "$tool" -I DOCKER-USER 1 -d "$addr" -j DROP
+    fi
+}
+
+# IPv4 is required: fail the unit if the rule cannot be installed.
+wait_for_chain iptables || { echo "ouroboros-docker-user-fw: DOCKER-USER chain missing" >&2; exit 1; }
+add_rule iptables "$IMDS4"
+echo "ouroboros-docker-user-fw: DROP rule for $IMDS4 present in DOCKER-USER"
+
+# IPv6 (Docker's IPv6 is off by default, so the chain normally does not exist).
+if command -v ip6tables >/dev/null 2>&1 && ip6tables -n -L DOCKER-USER >/dev/null 2>&1; then
+    add_rule ip6tables "$IMDS6"
+    echo "ouroboros-docker-user-fw: DROP rule for $IMDS6 present in DOCKER-USER"
+fi

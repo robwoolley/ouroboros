@@ -1,0 +1,14 @@
+[Unit]
+Description=Drop container traffic to the instance metadata address (DOCKER-USER)
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+Before=ouroboros-start-runner.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ouroboros-docker-user-fw
+
+[Install]
+WantedBy=multi-user.target
