@@ -21,7 +21,7 @@
      ]},
     {"id": "M2", "title": "AWS foundations", "status": "in_progress",
      "tasks": [
-       {"id": "T2.1", "title": "Storage stack: cache bucket, network, S3 gateway endpoint", "status": "drafted"},
+       {"id": "T2.1", "title": "Storage stack: cache bucket, network, S3 gateway endpoint", "status": "done"},
        {"id": "T2.2", "title": "IAM stack: GitHub OIDC provider and roles", "status": "drafted"},
        {"id": "T2.3", "title": "awscli v2 in the build image", "status": "drafted"},
        {"id": "T2.4", "title": "OIDC smoke job in dry-run.yml", "status": "drafted"},
