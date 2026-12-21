@@ -10,14 +10,14 @@
        {"id": "T0.4", "title": "Bootstrap: budget, anomaly alerts, state bucket", "status": "done"},
        {"id": "T0.5", "title": "Create and push the public GitHub repository", "status": "done"}
      ]},
-    {"id": "M1", "title": "CI skeleton and dry run", "status": "in_progress",
+    {"id": "M1", "title": "CI skeleton and dry run", "status": "done",
      "tasks": [
        {"id": "T1.1", "title": "Derived CROPS container and GHCR workflow", "status": "done"},
        {"id": "T1.2", "title": "crops-run.sh", "status": "done"},
        {"id": "T1.3", "title": "kas configuration from the meta-ros build branch", "status": "done"},
        {"id": "T1.4", "title": "Dry-run script and workflow", "status": "done"},
        {"id": "T1.5", "title": "Repository checks workflow", "status": "done"},
-       {"id": "T1.6", "title": "Verify M1", "status": "todo"}
+       {"id": "T1.6", "title": "Verify M1", "status": "done"}
      ]},
     {"id": "M2", "title": "AWS foundations", "status": "todo", "tasks": []},
     {"id": "M3", "title": "Self-hosted Spot runners", "status": "todo", "tasks": []},
@@ -28,7 +28,7 @@
     {"id": "M8", "title": "Expand", "status": "todo", "tasks": []}
   ],
   "tests": {
-    "T01": null, "T02": null, "T03": null, "T04": null, "T05": null, "T06": null,
+    "T01": "pass", "T02": null, "T03": null, "T04": null, "T05": null, "T06": null,
     "T07": null, "T08": null, "T09": null, "T10": null, "T11": null, "T12": null, "T13": "pass"
   },
   "status_values": ["todo", "drafted", "in_progress", "done", "blocked"]
