@@ -54,7 +54,7 @@ builds and an on-demand pool for retries, scaling to zero when idle.
 | T3.1 GitHub App for the runners | orchestrator with Rob | drafted | [T3.1](T3.1-github-app.md) |
 | T3.2 Packer runner AMI | infra | drafted | [T3.2](T3.2-runner-ami.md) |
 | T3.3 Runner module: Spot and on-demand pools | infra | drafted | [T3.3](T3.3-runner-module.md) |
-| T3.4 Container on the bridge network (D24) | workflows | drafted | [T3.4](T3.4-bridge-network.md) |
+| T3.4 Container on the bridge network (D24) | workflows | done | [T3.4](T3.4-bridge-network.md) |
 | T3.5 Move the dry run to ouroboros-spot | workflows | drafted | [T3.5](T3.5-dry-run-on-spot.md) |
 | T3.6 Dashboard and alarms | infra | drafted | [T3.6](T3.6-dashboard-alarms.md) |
 | T3.7 Verify M3 | verifier | todo | [T3.7](T3.7-verify.md) |

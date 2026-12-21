@@ -33,7 +33,7 @@
        {"id": "T3.1", "title": "GitHub App for the runners", "status": "drafted"},
        {"id": "T3.2", "title": "Packer runner AMI", "status": "drafted"},
        {"id": "T3.3", "title": "Runner module: Spot and on-demand pools", "status": "drafted"},
-       {"id": "T3.4", "title": "Container on the bridge network (D24)", "status": "drafted"},
+       {"id": "T3.4", "title": "Container on the bridge network (D24)", "status": "done"},
        {"id": "T3.5", "title": "Move the dry run to ouroboros-spot", "status": "drafted"},
        {"id": "T3.6", "title": "Dashboard and alarms", "status": "drafted"},
        {"id": "T3.7", "title": "Verify M3", "status": "todo"}
