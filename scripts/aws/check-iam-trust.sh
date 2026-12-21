@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ ${#args[@]} -eq 2 ] || usage
-[ -n "$exp_repo_id" ] && [ -n "$exp_owner_id" ] || usage
+if [ -z "$exp_repo_id" ] || [ -z "$exp_owner_id" ]; then usage; fi
 case "$exp_repo_id$exp_owner_id" in *[!0-9]*) usage ;; esac
 repo="${args[0]}"
 prefix="${args[1]}"
