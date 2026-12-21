@@ -1,6 +1,6 @@
 # M1: CI skeleton and dry run
 
-Status: drafted · Gate: T01 passes; `dry-run.yml` exits 0 for `ros-image-core`
+Status: in_progress · Gate: T01 passes; `dry-run.yml` exits 0 for `ros-image-core`
 
 ## Objective
 
