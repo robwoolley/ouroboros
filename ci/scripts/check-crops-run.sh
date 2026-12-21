@@ -34,6 +34,7 @@ count="$(grep -c -E '(^|[^[:alnum:]_-])docker[[:space:]]+run([^[:alnum:]_-]|$)' 
 if [[ "$count" != "1" ]]; then
   fail "expected exactly one docker run statement, found $count"
 else
+  # shellcheck disable=SC2016
   awk_stmt='
     !started && /(^|[^[:alnum:]_-])docker[ \t]+run([^[:alnum:]_-]|$)/ { started = 1 }
     started && !done {
@@ -157,6 +158,7 @@ if hit="$(grep -n -E -- "$forbidden" <<<"$outside")"; then
   fail "forbidden construct outside the docker run statement (redefines docker, hides code or changes variables): ${hit%%$'\n'*}"
 fi
 # CROPS_IMAGE is never assigned; WORKDIR only by the one top-level line.
+# shellcheck disable=SC2016
 wd_line='WORKDIR="$(cd "$WORKDIR" && pwd -P)"'
 assign='(CROPS_IMAGE|WORKDIR)(\[[^]]*\])?(\+|:)?='
 naming="${w}(read|printf|declare|typeset|local|readonly|export|unset|mapfile|readarray|getopts|let)[[:space:]]([^|;&]*[[:space:]])?(CROPS_IMAGE|WORKDIR)${e}"
