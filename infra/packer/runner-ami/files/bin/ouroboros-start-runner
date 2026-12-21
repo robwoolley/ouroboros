@@ -194,7 +194,7 @@ umask 022
 # setpriv switches uid, gid and supplementary groups (including docker) and
 # keeps the environment; there is no argv copy of the configuration.
 set +e
-setpriv --reuid="$run_as" --regid="$run_as" --init-groups --no-new-privs -- ./run.sh
+setpriv --reuid="$(id -u -- "$run_as")" --regid="$(id -g -- "$run_as")" --init-groups --no-new-privs -- ./run.sh
 rc=$?
 set -e
 unset ACTIONS_RUNNER_INPUT_JITCONFIG
