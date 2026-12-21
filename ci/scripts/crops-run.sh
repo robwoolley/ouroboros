@@ -13,12 +13,18 @@
 #
 # Optional environment, passed through to the container when set:
 #   KAS_* DL_DIR SSTATE_DIR BB_* TARGET META_ROS_URL META_ROS_REF
-#   SPOT_FORCE_AFTER CI GITHUB_* RUNNER_* AWS_* (AWS_* is used from M2 on)
+#   SPOT_FORCE_AFTER SPOT_FLAG CI GITHUB_* RUNNER_* AWS_*
+#   (AWS_* is passed only for non-secret names such as AWS_REGION)
 #
-# Tokens are never passed, even when the name matches the list above: any
-# ACTIONS_* variable and any name ending in _TOKEN or containing _TOKEN_
-# (GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN, ACTIONS_ID_TOKEN_REQUEST_*, ...).
-# Build code from pull requests runs in the container.
+# Secrets are never passed, even when the name matches the list above. Any
+# name that is ACTIONS_*, or contains TOKEN, SECRET, PASSWORD or CREDENTIAL,
+# or ends in _KEY or KEY_ID, is skipped (GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN,
+# AWS_SESSION_TOKEN, AWS_SECRET_ACCESS_KEY, AWS_ACCESS_KEY_ID, ...). AWS
+# credentials are never passed through the environment; the container gets
+# them, if ever, by another route decided in M2. Build code from pull
+# requests runs in the container.
+#
+# Requires bash 4.4 or later (empty arrays under set -u are guarded below).
 #
 # Why not the GitHub Actions "container:" key? It replaces the image's
 # entrypoint, which skips the CROPS user setup and leaves bitbake running as
@@ -36,6 +42,7 @@ case "$CROPS_IMAGE" in
     *@sha256:*) ;;
     *) die "CROPS_IMAGE must be pinned by digest (got '$CROPS_IMAGE')" ;;
 esac
+command -v docker >/dev/null || die "docker not found"
 [ -n "${WORKDIR:-}" ] || die "WORKDIR is not set"
 [ -d "$WORKDIR" ] || die "WORKDIR '$WORKDIR' does not exist"
 WORKDIR="$(cd "$WORKDIR" && pwd -P)"
@@ -44,18 +51,19 @@ WORKDIR="$(cd "$WORKDIR" && pwd -P)"
 # Pass through only the variables a build needs, never the whole host
 # environment, so no host secret reaches the container by accident.
 env_args=()
-while IFS='=' read -r name _; do
-    # Deny first: tokens match GITHUB_* or AWS_* but must never reach the
+while IFS= read -r -d '' entry; do
+    name=${entry%%=*}
+    # Deny first: secrets match GITHUB_* or AWS_* but must never reach the
     # container, because build code from pull requests runs there.
     case "$name" in
-        ACTIONS_*|*_TOKEN|*_TOKEN_*) continue ;;
+        ACTIONS_*|*TOKEN*|*SECRET*|*PASSWORD*|*CREDENTIAL*|*_KEY|*KEY_ID) continue ;;
     esac
     case "$name" in
         KAS_*|DL_DIR|SSTATE_DIR|BB_*|TARGET|META_ROS_URL|META_ROS_REF|\
         SPOT_FORCE_AFTER|SPOT_FLAG|CI|GITHUB_*|RUNNER_*|AWS_*)
             env_args+=(-e "$name") ;;
     esac
-done < <(env)
+done < <(env -0)
 
 # --network host lets spot-watch.sh reach the EC2 metadata service (IMDS) on
 # Spot runners; on GitHub-hosted runners it simply uses the host network.
@@ -63,11 +71,11 @@ done < <(env)
 tty_args=()
 [ -t 1 ] && tty_args=(-t)
 
-exec docker run --rm "${tty_args[@]}" \
+exec docker run --rm ${tty_args[@]+"${tty_args[@]}"} \
     --network host \
     --volume "$WORKDIR:$WORKDIR" \
     --workdir "$WORKDIR" \
-    "${env_args[@]}" \
+    ${env_args[@]+"${env_args[@]}"} \
     "$CROPS_IMAGE" \
     --workdir="$WORKDIR" \
     "$@"
