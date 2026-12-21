@@ -25,9 +25,24 @@ Every condition is `StringEquals` (no `StringLike`, no wildcards):
 
 | Role | `sub` values |
 |---|---|
-| read | `repo:OWNER/REPO:pull_request`, `repo:OWNER/REPO:ref:refs/heads/main` |
-| write | `repo:OWNER/REPO:ref:refs/heads/main`, and `job_workflow_ref` = `build.yml` or `cache-seed.yml` on main |
-| prune | `repo:OWNER/REPO:ref:refs/heads/main`, and `job_workflow_ref` = `sstate-prune.yml` on main |
+| read | `repo:OWNER@OWNER_ID/REPO@REPO_ID:pull_request`, `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main` |
+| write | `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main`, and `job_workflow_ref` = `build.yml` or `cache-seed.yml` on main |
+| prune | `repo:OWNER@OWNER_ID/REPO@REPO_ID:ref:refs/heads/main`, and `job_workflow_ref` = `sstate-prune.yml` on main |
+
+The `sub` values use only the immutable-subject form, because this repository
+has `use_immutable_subject` enabled (its `sub_claim_prefix` is
+`repo:OWNER@OWNER_ID/REPO@REPO_ID`); the values are built from `github_owner`,
+`github_owner_id`, `github_repo` and `github_repository_id`. A renamed or
+re-created repository gets different IDs, so it cannot assume the roles. A
+repository without the setting would need the classic form
+(`repo:OWNER/REPO:...`); the mutable form is not accepted alongside, as it is
+looser and would not match anyway.
+
+**Unverified:** GitHub's OIDC documentation shows the immutable form only for
+`sub` and does not say that `job_workflow_ref` changes
+(`OWNER/REPO/.github/workflows/FILE@REF` in its example). The pins are kept as
+they are, but the claim format under immutable subject is unconfirmed for the
+write and prune roles until they are first used; if it differs they fail closed.
 
 All roles also require `aud` = `sts.amazonaws.com`, and the immutable
 `repository_id` and `repository_owner_id`, so a renamed or re-created repository
@@ -71,7 +86,8 @@ tofu plan -out=iam.tfplan -var-file=terraform.tfvars
 ```
 
 Apply is Rob's step. Role and provider ARNs are outputs and go to GitHub repository
-variables, never into git. After apply, audit with
+variables, never into git. After apply, audit with the script below. `--repository-id` and `--owner-id` are
+required (digits only): the expected `sub` is built from them.
 ```sh
 scripts/aws/check-iam-trust.sh \
   --repository-id <id> --owner-id <owner-id> \

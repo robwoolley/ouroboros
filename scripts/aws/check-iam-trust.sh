@@ -19,9 +19,10 @@
 # Usage: check-iam-trust.sh [options] OWNER/REPO ROLE_PREFIX
 #   ROLE_PREFIX is ouroboros-sandbox- or ouroboros-; roles checked are
 #   ROLE_PREFIXci-read, ROLE_PREFIXci-write, ROLE_PREFIXci-prune.
-# Options (all optional, compared as exact values or sets):
+# Required options:
 #   --repository-id ID         expected repository_id
 #   --owner-id ID              expected repository_owner_id
+# Optional (compared as exact values or sets):
 #   --write-workflows A,B      expected job_workflow_ref set of the write role
 #   --prune-workflow REF       expected job_workflow_ref of the prune role
 # Exit: 0 all checks pass, 1 a check failed, 2 usage, tool or AWS call error.
@@ -29,7 +30,7 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 [--repository-id ID] [--owner-id ID] [--write-workflows A,B] [--prune-workflow REF] OWNER/REPO ROLE_PREFIX" >&2
+    echo "usage: $0 --repository-id ID --owner-id ID [--write-workflows A,B] [--prune-workflow REF] OWNER/REPO ROLE_PREFIX" >&2
     exit 2
 }
 
@@ -49,6 +50,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ ${#args[@]} -eq 2 ] || usage
+if [ -z "$exp_repo_id" ] || [ -z "$exp_owner_id" ]; then usage; fi
+case "$exp_repo_id$exp_owner_id" in *[!0-9]*) usage ;; esac
 repo="${args[0]}"
 prefix="${args[1]}"
 
@@ -56,8 +59,10 @@ command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
 command -v aws >/dev/null || { echo "aws CLI is required" >&2; exit 2; }
 
 host="token.actions.githubusercontent.com"
-main="repo:${repo}:ref:refs/heads/main"
-pr="repo:${repo}:pull_request"
+case "$repo" in */*) ;; *) usage ;; esac
+sub_repo="repo:${repo%%/*}@${exp_owner_id}/${repo#*/}@${exp_repo_id}"
+main="${sub_repo}:ref:refs/heads/main"
+pr="${sub_repo}:pull_request"
 
 fail=0
 bad() { echo "FAIL: $*"; fail=1; }

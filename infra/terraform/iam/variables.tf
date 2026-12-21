@@ -17,12 +17,22 @@ variable "github_owner" {
   description = "GitHub user or organisation that owns the repository."
   type        = string
   default     = "robwoolley"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._-]+$", var.github_owner))
+    error_message = "github_owner may contain only letters, digits, dot, underscore and hyphen."
+  }
 }
 
 variable "github_repo" {
   description = "GitHub repository name."
   type        = string
   default     = "ouroboros"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._-]+$", var.github_repo))
+    error_message = "github_repo may contain only letters, digits, dot, underscore and hyphen."
+  }
 }
 
 variable "github_repository_id" {
