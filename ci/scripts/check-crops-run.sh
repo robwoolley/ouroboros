@@ -32,35 +32,41 @@ count="$(grep -c -E '(^|[^[:alnum:]_-])docker[[:space:]]+run([^[:alnum:]_-]|$)' 
 if [[ "$count" != "1" ]]; then
   fail "expected exactly one docker run statement, found $count"
 else
-  stmt="$(awk '
+  awk_stmt='
     !started && /(^|[^[:alnum:]_-])docker[ \t]+run([^[:alnum:]_-]|$)/ { started = 1 }
-    started {
+    started && !done {
       cont = ($0 ~ /\\[ \t]*$/)
-      sub(/\\[ \t]*$/, "")
-      printf "%s ", $0
-      if (!cont) exit
-    }' <<<"$code")"
+      if (mode == "stmt") { sub(/\\[ \t]*$/, ""); printf "%s ", $0 }
+      if (!cont) done = 1
+      next
+    }
+    mode == "rest" { print }'
+  stmt="$(awk -v mode=stmt "$awk_stmt" <<<"$code")"
+  rest="$(awk -v mode=rest "$awk_stmt" <<<"$code")"
   read -r -a words <<<"$stmt"
 
+  # shellcheck disable=SC2016  # these are literal script text, not expansions
   expect_tty='${tty_args[@]+"${tty_args[@]}"}'
+  # shellcheck disable=SC2016
   expect_env='${env_args[@]+"${env_args[@]}"}'
-  # shellcheck disable=SC2016  # literal text of the script, not expansions
-  {
-    vol='"$WORKDIR:$WORKDIR"'
-    wd='"$WORKDIR"'
-    img='"$CROPS_IMAGE"'
-    wd_eq='--workdir="$WORKDIR"'
-    args='"$@"'
-  }
+  # shellcheck disable=SC2016
+  vol='"$WORKDIR:$WORKDIR"'
+  # shellcheck disable=SC2016
+  wd='"$WORKDIR"'
+  # shellcheck disable=SC2016
+  img='"$CROPS_IMAGE"'
+  # shellcheck disable=SC2016
+  wd_eq='--workdir="$WORKDIR"'
+  # shellcheck disable=SC2016
+  args='"$@"'
 
   i=0
   n=${#words[@]}
   # skip "exec" and "docker run"
-  [[ "${words[i]}" == "exec" ]] && i=$((i + 1))
-  if [[ "${words[i]:-}" != "docker" || "${words[i + 1]:-}" != "run" ]]; then
-    fail "docker run statement is not 'docker run ...' (found '${words[i]:-}')"
+  if [[ "${words[0]:-}" != "exec" || "${words[1]:-}" != "docker" || "${words[2]:-}" != "run" ]]; then
+    fail "the statement must be 'exec docker run ...' (found '${words[0]:-} ${words[1]:-} ${words[2]:-}')"
   fi
-  i=$((i + 2))
+  i=3
   seen_img=0
   while ((i < n)); do
     w="${words[i]}"
@@ -92,20 +98,52 @@ else
   ((seen_img == 1)) || fail "image reference $img not found in docker run"
 fi
 
-# --- digest pin: a real case block that calls die -----------------------------
-if ! grep -Eq '^[[:space:]]*case "\$CROPS_IMAGE" in' <<<"$code" ||
-   ! grep -Eq '^[[:space:]]*\*@sha256:\*\) ;;' <<<"$code" ||
-   ! grep -Eq '^[[:space:]]*\*\) die "CROPS_IMAGE must be pinned by digest' <<<"$code"; then
-  fail "digest-pin case block (case \$CROPS_IMAGE ... die) is missing or changed"
-fi
+# --- exact top-level blocks ----------------------------------------------------
+# Required as exact consecutive text starting in column 0 (so not inside a
+# function or an if). Together with the checks below, this makes the digest
+# pin, the secret deny before the allow-list and env_args's only writer real.
+# shellcheck disable=SC2016  # literal script text
+pin_block='case "$CROPS_IMAGE" in
+    *@sha256:*) ;;
+    *) die "CROPS_IMAGE must be pinned by digest (got '"'"'$CROPS_IMAGE'"'"')" ;;
+esac'
+# shellcheck disable=SC2016
+env_block='env_args=()
+while IFS= read -r -d '"''"' entry; do
+    name=${entry%%=*}
+    # Deny first: secrets match GITHUB_* or AWS_* but must never reach the
+    # container, because build code from pull requests runs there.
+    case "$name" in
+        ACTIONS_*|*TOKEN*|*SECRET*|*PASSWORD*|*CREDENTIAL*|*_KEY|*KEY_ID) continue ;;
+    esac
+    case "$name" in
+        KAS_*|DL_DIR|SSTATE_DIR|BB_*|TARGET|META_ROS_URL|META_ROS_REF|\
+        SPOT_FORCE_AFTER|SPOT_FLAG|CI|GITHUB_*|RUNNER_*|AWS_*)
+            env_args+=(-e "$name") ;;
+    esac
+done < <(env -0)'
+# Comments are stripped from $code, so strip them from the expected block too.
+env_block="$(grep -v -E '^[[:space:]]*#' <<<"$env_block")"
+nl=$'\n'
+[[ "$nl$code$nl" == *"$nl$pin_block$nl"* ]] || fail "digest-pin case block is missing, changed or not at top level"
+[[ "$nl$code$nl" == *"$nl$env_block$nl"* ]] || fail "env allow-list block (secret deny before env_args+=(-e \"\$name\")) is missing, changed or not at top level"
 
-# --- secret deny before the allow-list ---------------------------------------
-deny_line="$(grep -n -E '^[[:space:]]*ACTIONS_\*\|.*\) continue ;;' <<<"$code" | head -n1 | cut -d: -f1 || true)"
-allow_line="$(grep -n -E 'env_args\+=' <<<"$code" | head -n1 | cut -d: -f1 || true)"
-if [[ -z "$deny_line" || -z "$allow_line" ]]; then
-  fail "secret deny (continue) or allow-list (env_args+=) not found"
-elif ((deny_line >= allow_line)); then
-  fail "secret deny must come before the allow-list env_args+="
+# --- nothing else may write the arrays, redefine docker or hide text -------------
+if grep -q -E '<<' <<<"$code"; then
+  fail "heredocs and here-strings are not allowed in crops-run.sh (they can hide dead text)"
+fi
+# An odd number of ' on a line may open a multi-line string that hides code.
+if awk '{ n = gsub(/\047/, "&"); if (n % 2) exit 1 }' <<<"$code"; then :; else
+  fail "a line has an unbalanced single quote (multi-line string could hide code)"
+fi
+expected_mentions='tty_args=()
+[ -t 1 ] && tty_args=(-t)'
+# The env block mentions env_args itself; remove it before comparing.
+mentions="$(grep -E 'tty_args|env_args' <<<"${rest//"$env_block"/}" || true)"
+[[ "$mentions" == "$expected_mentions" ]] ||
+  fail "tty_args/env_args may only be set by 'tty_args=()', '[ -t 1 ] && tty_args=(-t)' and the allow-list block; found: $mentions"
+if grep -q -E 'docker[[:space:]]*\(\)|function[[:space:]]+docker|alias[[:space:]]+docker|DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG|DOCKER_OPTS|PATH=' <<<"$rest"; then
+  fail "docker may not be redefined or redirected (function, alias, DOCKER_*, PATH=)"
 fi
 
 if ((rc)); then
