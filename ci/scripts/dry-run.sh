@@ -31,6 +31,13 @@ step() { echo "::group::$*"; }
 endstep() { echo "::endgroup::"; }
 fail() { echo "::error::$2"; exit "$1"; }
 
+# TARGET comes from a workflow_dispatch input and ends up inside a shell
+# command (kas shell -c), so accept only bitbake target names, optionally
+# with a task suffix such as :do_fetch.
+if ! [[ "$TARGET" =~ ^[A-Za-z0-9][A-Za-z0-9._:+-]*$ ]]; then
+    fail 2 "TARGET must be a bitbake target name (letters, digits, . _ : + -), optionally with a :do_task suffix"
+fi
+
 step "Container identity and tool versions"
 echo "user: $(id)"
 [ "$(id -u)" != "0" ] || fail 2 "running as root inside the container"
@@ -48,8 +55,8 @@ config="$KAS_CONFIG"
 if [ -n "${META_ROS_URL:-}" ] && ! [[ "$META_ROS_URL" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$ ]]; then
     fail 2 "META_ROS_URL must be https://github.com/<owner>/<repo>[.git]"
 fi
-if [ -n "${META_ROS_REF:-}" ] && ! [[ "$META_ROS_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
-    fail 2 "META_ROS_REF contains characters a branch name should not"
+if [ -n "${META_ROS_REF:-}" ] && { ! [[ "$META_ROS_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$META_ROS_REF" == *..* ]]; }; then
+    fail 2 "META_ROS_REF must start with a letter or digit, use only A-Z a-z 0-9 . _ / -, and not contain '..'"
 fi
 if [ -n "${META_ROS_URL:-}" ] || [ -n "${META_ROS_REF:-}" ]; then
     frag="$(dirname "$KAS_CONFIG")/generated-meta-ros-ref.yml"
