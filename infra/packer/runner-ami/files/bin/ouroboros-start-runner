@@ -40,6 +40,12 @@ terminate_on_exit=1
 instance_id=""
 region=""
 
+# Belt and braces: the SSM agent is not wanted on runner hosts (the image also
+# carries a drop-in that stops it starting).
+snap stop --disable amazon-ssm-agent >/dev/null 2>&1 || true
+
+# Called through the EXIT trap, so shellcheck thinks it is unreachable.
+# shellcheck disable=SC2317
 cleanup() {
     local rc=$?
     # Never leave the credential in this process's environment past this point.

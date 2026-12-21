@@ -2,6 +2,7 @@
 Description=Format and mount the instance-store NVMe at /mnt/nvme
 After=local-fs.target systemd-udev-settle.service
 Wants=systemd-udev-settle.service
+OnFailure=ouroboros-poweroff-on-failure.service
 Before=docker.service ouroboros-start-runner.service
 
 [Service]

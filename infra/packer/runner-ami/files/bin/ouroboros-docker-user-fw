@@ -19,8 +19,8 @@ IMDS4=169.254.169.254
 IMDS6=fd00:ec2::254
 
 wait_for_chain() {
-    local tool="$1" i
-    for i in $(seq 1 60); do
+    local tool="$1"
+    for _ in $(seq 1 60); do
         if "$tool" -n -L DOCKER-USER >/dev/null 2>&1; then
             return 0
         fi

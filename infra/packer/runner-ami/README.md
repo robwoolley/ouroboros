@@ -129,8 +129,14 @@ for the runner that is already registered.
 - `encrypt_boot` together with an `encrypted` launch mapping must be confirmed at
   `packer validate`; drop one if the plugin rejects the pair. The `source_ami` and
   `source_ami_name` tags use `{{ .SourceAMI }}` forms: verify at validate.
-- The SSM agent snap is disabled by a scheduled `snap stop --disable` after the
-  last provisioner; T3.5 checks `snap services amazon-ssm-agent` on a test host.
+- The SSM agent snap is kept from starting by a systemd drop-in
+  (`ConditionPathExists=/nonexistent`, installed by `cleanup.sh`; Packer's running
+  session is unaffected), and `ouroboros-start-runner` runs
+  `snap stop --disable amazon-ssm-agent` at boot. The agent's state directories are
+  removed last. T3.5 checks `snap services amazon-ssm-agent` on a test host.
+- A failed `ouroboros-nvme.service` (format, mdadm or mount error) triggers
+  `ouroboros-poweroff-on-failure.service`, so the host powers off and the launch
+  template terminates it rather than idling.
 - `/mnt/nvme` is mounted without `nosuid,nodev`; T3.5 tests whether Yocto under
   CROPS works with them before they are added.
 - The NVMe unit waits for udev and retries up to about 30 s before it falls back
