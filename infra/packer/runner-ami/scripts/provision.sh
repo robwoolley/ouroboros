@@ -148,7 +148,7 @@ chmod 0644 /etc/ouroboros/watchdog.env
 printf 'RUNNER_USER=%s\nRUNNER_DIR=%s\n' "$RUNNER_USER" "$RUNNER_DIR" > /etc/ouroboros/runner.env
 chmod 0644 /etc/ouroboros/runner.env
 for u in ouroboros-nvme.service ouroboros-docker-user-fw.service ouroboros-start-runner.service \
-         ouroboros-watchdog.service ouroboros-watchdog.timer; do
+         ouroboros-watchdog.service ouroboros-watchdog.timer ouroboros-poweroff-on-failure.service; do
     install -m 0644 "$SRC/systemd/$u" "/etc/systemd/system/$u"
 done
 systemctl daemon-reload

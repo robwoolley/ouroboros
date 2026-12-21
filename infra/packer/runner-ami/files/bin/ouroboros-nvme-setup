@@ -25,8 +25,11 @@ if mountpoint -q "$MOUNT"; then
 fi
 
 # Instance-store NVMe disks report this model string; EBS volumes report
-# "Amazon Elastic Block Store". Retry up to about 30 s in case udev is late.
+# "Amazon Elastic Block Store". Retry up to about 30 s in case udev is late, and
+# only accept the list when it is non-empty and unchanged across two passes, so
+# slow udev cannot give a partial RAID.
 devices=()
+prev=-1
 for attempt in $(seq 1 15); do
     devices=()
     while read -r name model; do
@@ -34,9 +37,15 @@ for attempt in $(seq 1 15); do
             devices+=("/dev/$name")
         fi
     done < <(lsblk -dno NAME,MODEL | sed -E 's/^(\S+)\s+/\1 /')
-    [ "${#devices[@]}" -gt 0 ] && break
-    # Only wait if the instance type could have instance store (an NVMe device exists).
-    [ "$attempt" -ge 3 ] && ! lsblk -dno NAME | grep -q '^nvme' && break
+    count="${#devices[@]}"
+    if [ "$count" -gt 0 ] && [ "$count" -eq "$prev" ]; then
+        break
+    fi
+    prev="$count"
+    # Give up early if the host has no NVMe device at all (a type without NVMe).
+    if [ "$attempt" -ge 3 ] && ! lsblk -dno NAME | grep -q '^nvme'; then
+        break
+    fi
     sleep 2
 done
 

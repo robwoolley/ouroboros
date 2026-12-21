@@ -15,13 +15,15 @@ echo "== disable listeners and agents (effective from the next boot)"
 systemctl disable ssh.service ssh.socket 2>/dev/null || true
 systemctl mask ssh.service ssh.socket 2>/dev/null || true
 # The SSM agent is a snap on Ubuntu, and Packer's own session runs through it, so
-# `snap stop --disable` now would cut the session. Disable it at unit level now
-# (effective next boot) and also schedule `snap stop --disable` a few seconds
-# after this script returns, when only the instance shutdown is left. Whether
-# the agent is really disabled in the image cannot be checked inside this
-# session: T3.5 checks `snap services amazon-ssm-agent` on a test instance.
-systemctl disable snap.amazon-ssm-agent.amazon-ssm-agent.service amazon-ssm-agent.service 2>/dev/null || true
-systemd-run --on-active=20s --unit=ouroboros-ssm-agent-off snap stop --disable amazon-ssm-agent 2>/dev/null || true
+# it must keep running now. A drop-in with an unmet condition stops it starting
+# on the next boot (a condition is checked only at start, so the running session
+# is unaffected; snapd rewriting the main unit does not remove a drop-in).
+# T3.5 checks `snap services amazon-ssm-agent` on a test instance.
+dropin=/etc/systemd/system/snap.amazon-ssm-agent.amazon-ssm-agent.service.d
+install -d -m 0755 "$dropin"
+printf '[Unit]\nConditionPathExists=/nonexistent\n' > "$dropin/10-ouroboros-off.conf"
+chmod 0644 "$dropin/10-ouroboros-off.conf"
+systemctl daemon-reload
 
 echo "== apt"
 apt-get clean
@@ -55,11 +57,11 @@ find /var/log -type f \( -name '*.gz' -o -name '*.[0-9]' -o -name '*.old' -o -na
 find /var/log -type f -exec truncate -s 0 {} +
 rm -f /var/log/runner-startup.log
 
-echo "== SSM agent identity state"
-rm -rf /var/lib/amazon/ssm /var/snap/amazon-ssm-agent/common
-
 echo "== temporary files"
 rm -rf /tmp/ouroboros-ami /var/tmp/*
+
+echo "== SSM agent identity state (last)"
+rm -rf /var/lib/amazon/ssm /var/snap/amazon-ssm-agent/common
 
 sync
 echo "cleanup.sh done"
