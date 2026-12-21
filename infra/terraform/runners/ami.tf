@@ -55,3 +55,14 @@ resource "terraform_data" "ami_guard" {
     }
   }
 }
+
+# Hard stop: a provisioner runs at apply, never at plan, so a plan with the
+# placeholder AMI still works but `tofu apply` fails here, and the module
+# depends on this resource (main.tf), so nothing is created first.
+resource "terraform_data" "placeholder_ami_apply_block" {
+  count = local.use_placeholder_ami ? 1 : 0
+
+  provisioner "local-exec" {
+    command = "echo 'refusing to apply with the placeholder AMI (allow_placeholder_ami is plan-only)' >&2; exit 1"
+  }
+}

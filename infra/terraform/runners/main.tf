@@ -128,5 +128,10 @@ module "runners" {
   # Visibility timeout of the queues equals this timeout (it has no variable).
   runners_scale_up_lambda_timeout = 30
 
-  depends_on = [terraform_data.lambda_zip_guard, terraform_data.ami_guard, terraform_data.workspace_guard]
+  depends_on = [
+    terraform_data.lambda_zip_guard,
+    terraform_data.ami_guard,
+    terraform_data.workspace_guard,
+    terraform_data.placeholder_ami_apply_block,
+  ]
 }

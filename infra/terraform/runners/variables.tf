@@ -152,6 +152,11 @@ variable "queue_max_receive_count" {
   description = "Times a queued job message is received before it goes to the dead-letter queue."
   type        = number
   default     = 3
+
+  validation {
+    condition     = var.queue_max_receive_count >= 1 && var.queue_max_receive_count <= 5
+    error_message = "queue_max_receive_count must be between 1 and 5."
+  }
 }
 
 variable "log_retention_days" {

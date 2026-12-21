@@ -21,13 +21,36 @@ locals {
   ssm_root_arn = "arn:${local.part}:ssm:${var.region}:${local.acct}:parameter/github-action-runners/${local.module_prefix}"
 }
 
+locals {
+  pools = ["spot", "ondemand"]
+
+  # Exact names the module builds (checked against the 8.1.2 plan). Sandbox and
+  # prod prefixes ("ouroboros-sandbox", "ouroboros") never match each other's
+  # patterns, because every pattern continues with a pool name or a fixed word.
+  lambda_log_groups = concat(
+    [for p in local.pools : "${local.module_prefix}-${p}-*"],
+    ["${local.module_prefix}-webhook", "${local.module_prefix}-dispatch-to-runner"],
+  )
+  runner_role_arns = [
+    for p in local.pools :
+    "arn:${local.part}:iam::${local.acct}:role/${local.module_prefix}-${p}/${local.module_prefix}-${p}-runner-*"
+  ]
+  # The module tags every instance ghr:environment=<prefix>-<pool>.
+  environment_tags = [for p in local.pools : "${local.module_prefix}-${p}"]
+}
+
 data "aws_iam_policy_document" "boundary" {
   # Lambda logs, this stack's functions only. (The instance role has no log
   # access: CloudWatch agent off.)
   statement {
-    sid       = "LambdaLogs"
-    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = ["arn:${local.part}:logs:${var.region}:${local.acct}:log-group:/aws/lambda/${local.module_prefix}*"]
+    sid     = "LambdaLogs"
+    actions = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = flatten([
+      for g in local.lambda_log_groups : [
+        "arn:${local.part}:logs:${var.region}:${local.acct}:log-group:/aws/lambda/${g}",
+        "arn:${local.part}:logs:${var.region}:${local.acct}:log-group:/aws/lambda/${g}:*",
+      ]
+    ])
   }
 
   # Parameters under this stack's SSM root only: App credentials, JIT configs,
@@ -46,29 +69,80 @@ data "aws_iam_policy_document" "boundary" {
     resources = [local.ssm_root_arn, "${local.ssm_root_arn}/*"]
   }
 
-  # Scale-up and scale-down Lambdas launch and end instances; the runner ends
-  # itself and tags itself. Resource-level scoping is by tag conditions in the
-  # roles' own policies; EC2 describe calls cannot be scoped.
+  # SecureString parameters use the AWS-managed SSM key; the module grants no
+  # kms itself and relies on that key's policy. A boundary that left kms out
+  # could block it, so allow decrypt and data keys through SSM only.
   statement {
-    sid = "Ec2Lifecycle"
+    sid       = "SsmManagedKeyViaSsm"
+    actions   = ["kms:Decrypt", "kms:GenerateDataKey"]
+    resources = ["arn:${local.part}:kms:${var.region}:${local.acct}:key/*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["ssm.${var.region}.amazonaws.com"]
+    }
+  }
+
+  # Reads and launches: not scopable by resource.
+  statement {
+    sid = "Ec2ReadAndLaunch"
     actions = [
       "ec2:DescribeInstances",
       "ec2:DescribeLaunchTemplateVersions",
       "ec2:DescribeTags",
       "ec2:RunInstances",
       "ec2:CreateFleet",
-      "ec2:CreateTags",
-      "ec2:DeleteTags",
-      "ec2:TerminateInstances",
     ]
     resources = ["*"]
+  }
+
+  # Tags on resources that already carry this stack's environment tag (the
+  # runner tags itself; scale-down tags instances).
+  statement {
+    sid       = "Ec2TagsOnStackInstances"
+    actions   = ["ec2:CreateTags", "ec2:DeleteTags"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:ResourceTag/ghr:environment"
+      values   = local.environment_tags
+    }
+  }
+
+  # Tags applied while an instance, volume or interface is being created.
+  statement {
+    sid       = "Ec2TagOnCreate"
+    actions   = ["ec2:CreateTags"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:CreateAction"
+      values   = ["RunInstances", "CreateFleet"]
+    }
+  }
+
+  # Ending instances: only this stack's (the runner ends itself, scale-down and
+  # scale-up end idle or failed ones).
+  statement {
+    sid       = "Ec2TerminateStackInstances"
+    actions   = ["ec2:TerminateInstances"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:ResourceTag/ghr:environment"
+      values   = local.environment_tags
+    }
   }
 
   # Scale-up passes the runner role to EC2, nothing else.
   statement {
     sid       = "PassRunnerRoleToEc2"
     actions   = ["iam:PassRole"]
-    resources = ["arn:${local.part}:iam::${local.acct}:role/*${local.module_prefix}*"]
+    resources = local.runner_role_arns
 
     condition {
       test     = "StringEquals"
@@ -77,7 +151,7 @@ data "aws_iam_policy_document" "boundary" {
     }
   }
 
-  # The pools' queues (and dead-letter queues), by prefix.
+  # The pools' queues (and dead-letter queues).
   statement {
     sid = "StackQueues"
     actions = [
@@ -86,25 +160,30 @@ data "aws_iam_policy_document" "boundary" {
       "sqs:SendMessage",
       "sqs:GetQueueAttributes",
     ]
-    resources = ["arn:${local.part}:sqs:${var.region}:${local.acct}:${local.module_prefix}*"]
+    resources = [for p in local.pools : "arn:${local.part}:sqs:${var.region}:${local.acct}:${local.module_prefix}-${p}-*"]
   }
 
   # The webhook publishes to the module's event bus.
   statement {
-    sid       = "StackEventBus"
-    actions   = ["events:PutEvents"]
-    resources = ["arn:${local.part}:events:${var.region}:${local.acct}:event-bus/${local.module_prefix}*"]
+    sid     = "StackEventBus"
+    actions = ["events:PutEvents"]
+    resources = [
+      "arn:${local.part}:events:${var.region}:${local.acct}:event-bus/${local.module_prefix}-runners",
+    ]
   }
 
-  # Explicit denies: a role cannot touch S3 data, take other roles, or change
-  # IAM, whatever it is later granted. (Allow-listing above already leaves
-  # these implicit; the denies make it survive a widened role policy.)
+  # Explicit denies: a role cannot touch S3 data, take other roles, change IAM
+  # or loosen instance metadata, whatever it is later granted. kms is not denied:
+  # the SSM-managed key above must keep working.
   statement {
-    sid    = "DenyDataAndIam"
+    sid    = "DenyDataIamAndMetadata"
     effect = "Deny"
     actions = [
       "s3:*",
       "sts:AssumeRole",
+      "sts:AssumeRoleWithSAML",
+      "sts:AssumeRoleWithWebIdentity",
+      "sts:GetFederationToken",
       "iam:Create*",
       "iam:Update*",
       "iam:Put*",
@@ -114,6 +193,13 @@ data "aws_iam_policy_document" "boundary" {
       "iam:Add*",
       "iam:Remove*",
       "iam:Set*",
+      "iam:Tag*",
+      "iam:Untag*",
+      "iam:Upload*",
+      "iam:Enable*",
+      "iam:Reset*",
+      "iam:Change*",
+      "ec2:ModifyInstanceMetadataOptions",
     ]
     resources = ["*"]
   }

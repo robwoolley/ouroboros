@@ -8,7 +8,7 @@ Workspaces `sandbox` and `prod` only; the `default` workspace is refused.
 
 ## What it creates
 
-About 119 resources (10 IAM roles, 8 Lambdas with log groups, 4 SQS queues, 18 SSM
+About 120 resources (10 IAM roles, 8 Lambdas with log groups, 4 SQS queues, 18 SSM
 parameters, 2 launch templates and security groups, an EventBridge bus, an HTTP
 API) plus the boundary policy. No instance exists until a job is queued.
 
@@ -38,7 +38,11 @@ API) plus the boundary policy. No instance exists until a job is queued.
 - **Permissions boundary** (`boundary.tf`): the module applies a single boundary to
   the instance role and to every Lambda role, so it is the union of what they need,
   scoped to this stack's prefix, with explicit denies for S3, `sts:AssumeRole` and
-  IAM writes. It is a ceiling, not a grant.
+  IAM writes, extra STS entry points and `ec2:ModifyInstanceMetadataOptions`. Instance
+  termination and tag changes are limited to instances tagged `ghr:environment` =
+  `<prefix>-spot` or `<prefix>-ondemand`; roles, queues, log groups and the event bus
+  are named per pool. kms is allowed only through SSM (the module uses the AWS-managed
+  SSM key and grants no kms itself), not denied. It is a ceiling, not a grant.
 - **Lambda packages**: `webhook.zip` and `runners.zip` from the pinned release,
   fetched and verified by `scripts/fetch-lambdas.sh` into `./lambdas` (git-ignored);
   `lambdas.tf` re-checks their SHA-256 on every plan. Pinned digests (release
@@ -46,7 +50,7 @@ API) plus the boundary policy. No instance exists until a job is queued.
   - `webhook.zip` `7b572bd5c13158f103decf6d2df7e9db3cfa44be5734905d87552f906b479427`
   - `runners.zip` `4520c85c42473e6d42a124817af0ab526eab4e9782938b5bedc16a12c6d16fc1`
 
-  `gh attestation verify` passed for both. The termination watcher is off (its zip
+  `gh attestation verify` (with `--signer-workflow` set to the release workflow) passed for both. The termination watcher is off (its zip
   is not needed); the binary syncer and AMI housekeeper are not used.
 - **Cost bounds (D26)**: caps 2 and 1 (validated, raising needs Rob's OK and an edit),
   job queued check on, queue visibility timeout 30 s (the scale-up Lambda timeout),
@@ -88,13 +92,15 @@ tofu plan -out="$TMPDIR/runners.tfplan"              # saved plan holds secrets:
 ```
 
 `tofu apply` is Rob's step, only after the AMI exists (T3.2) and he has read the
-plan. Never apply with `allow_placeholder_ami`. Before the first Spot launch the
+plan. Apply with `allow_placeholder_ami` is refused: a `local-exec` guard
+(`placeholder_ami_apply_block`, which the module depends on) exits 1 at apply, before
+anything is created; a plan still works. Before the first Spot launch the
 account needs the Spot service-linked role (this account had none when checked):
 `aws iam create-service-linked-role --aws-service-name spot.amazonaws.com`, or
 `-var create_spot_service_linked_role=true`.
 
 After the first apply, set the GitHub App's webhook URL to
-`tofu output -raw webhook_endpoint` and its secret to the one in
+`tofu output -raw webhook_endpoint` (the output is sensitive, so only `-raw` prints it) and its secret to the one in
 `runners.auto.tfvars` (T3.1). The URL goes to Rob only, never into git or docs.
 
 **Never run `tofu show`, `tofu state pull` or `tofu output -json` where output is
