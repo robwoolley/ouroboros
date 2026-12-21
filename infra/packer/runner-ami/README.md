@@ -133,10 +133,16 @@ for the runner that is already registered.
   (`ConditionPathExists=/nonexistent`, installed by `cleanup.sh`; Packer's running
   session is unaffected), and `ouroboros-start-runner` runs
   `snap stop --disable amazon-ssm-agent` at boot. The agent's state directories are
-  removed last. T3.5 checks `snap services amazon-ssm-agent` on a test host.
+  removed last, best effort (the agent can rewrite files until it stops; harmless, since it never starts on the new image). The boot-time `snap stop` is wrapped in `timeout 30` because snapd may still be seeding on first boot. T3.5 checks `snap services amazon-ssm-agent` on a test host.
 - A failed `ouroboros-nvme.service` (format, mdadm or mount error) triggers
   `ouroboros-poweroff-on-failure.service`, so the host powers off and the launch
-  template terminates it rather than idling.
+  template terminates it rather than idling. The same `OnFailure=` is on the firewall and
+  start-runner units, so a failed firewall unit, or a start-runner killed by SIGKILL or
+  OOM (which skips its trap), also powers the host off.
+- Power-off only ends the instance if the launch template sets
+  `instance_initiated_shutdown_behavior = terminate`. T3.3 must set it (the module's
+  launch template does, per the module research; confirm at plan time) and T3.5
+  confirms it on a running host.
 - `/mnt/nvme` is mounted without `nosuid,nodev`; T3.5 tests whether Yocto under
   CROPS works with them before they are added.
 - The NVMe unit waits for udev and retries up to about 30 s before it falls back

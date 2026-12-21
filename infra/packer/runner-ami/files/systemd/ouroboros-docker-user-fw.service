@@ -4,6 +4,7 @@ After=docker.service
 Requires=docker.service
 PartOf=docker.service
 Before=ouroboros-start-runner.service
+OnFailure=ouroboros-poweroff-on-failure.service
 
 [Service]
 Type=oneshot
