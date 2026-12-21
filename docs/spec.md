@@ -136,10 +136,15 @@ consumes it.
   leaves bitbake running as root. Every build step calls
   `ci/scripts/crops-run.sh`, which does `docker run --rm` with the workdir
   and only the environment variables listed in 3.3.
-- **Signals:** inside the container, `bb-spot.sh` runs bitbake.
-  `spot-watch.sh` reads instance metadata (IMDS), which needs
-  `--network host` (crops-run.sh sets it) or an IMDS hop limit of 2 on the
-  launch template.
+- **Signals and metadata (D24):** inside the container, `bb-spot.sh` runs
+  bitbake. The container uses Docker's bridge network and cannot reach the
+  instance metadata service: the runners require IMDSv2 with a hop limit of 1.
+  `spot-watch.sh` runs on the runner host, reads the interruption notice, and
+  writes a flag file in the workdir that `bb-spot.sh` polls. This protects
+  against build code inside the container in a trusted workflow; a modified
+  workflow file runs host steps as the runner user (D26), so the runner's
+  instance role has no data-plane access and a host firewall rule is a second
+  layer.
 
 ### 3.2 Repository layout
 
@@ -222,7 +227,7 @@ Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
 | Item | Values |
 | --- | --- |
 | Build exit codes | 0 success · 1 build failure · 2 config or setup error · 75 Spot interruption |
-| Runner labels | `ouroboros-spot` (builds) · `ouroboros-ondemand` (seed retries, Spot retries) |
+| Runner labels | `ouroboros-spot` (builds) · `ouroboros-ondemand` (seed retries, Spot retries); labels are not an access control (D26) |
 | IAM roles | `ouroboros-ci-read` (same-repo PRs and main: S3 read) · `ouroboros-ci-write` (main and the seed job only: S3 read/write) · `ouroboros-ci-prune` (main only: delete under `sstate/` and `downloads/`) |
 | Resource prefix | `ouroboros-` in the `prod` workspace, `ouroboros-sandbox-` in `sandbox` |
 | Tags | `project=ouroboros`, `owner=<agent or stack>`, `env=<workspace>` on every resource |
@@ -361,6 +366,7 @@ Production changes go through Rob.
 - Everything in one region; no cross-region replication or transfer
 - Runner pools capped with `runners_maximum_count`: 2 Spot, 1 on-demand to start
 - Job `timeout-minutes`: 90 for the dry run, 120 for PR builds, 480 for seed builds
+- A hard maximum instance lifetime (a host watchdog and `terminate` on shutdown), because a job's own timeout is set by the workflow file and the caps alone do not bound spend (2 Spot plus 1 on-demand running all month would cost about $1,000)
 - No NAT gateway; S3 traffic only through the gateway endpoint
 - S3 lifecycle rules only on `logs/` (30 days) and `manifests/` (180 days),
   never on `sstate/` (the pruner owns that)
@@ -480,3 +486,5 @@ Details and setup steps are in [monitoring.md](monitoring.md).
   AWS credentials (D21); the roles and test T03 were reworded to match.
 - The bucket name and role ARNs are repository secrets, not variables (D22): GitHub prints variable values unmasked in public logs.
 - OIDC trust policies match the immutable `sub` form with the repository and owner IDs (D23), found when the T2.4 smoke job was first refused.
+- Containers use the bridge network and the runners' IMDS hop limit is 1; `spot-watch.sh` runs on the host (D24). Runner pools start at 16 vCPU (D25).
+- Runner trust model and hard instance lifetime: D26.

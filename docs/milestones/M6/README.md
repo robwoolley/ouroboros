@@ -9,9 +9,12 @@ finished tasks, exits 75, and the retry finishes on on-demand.
 
 ## Method
 
-- `spot-watch.sh` and `bb-spot.sh` (already in `ci/scripts/`, tested against
-  a fake bitbake) running inside the CROPS container; confirm bitbake gets
-  SIGINT in the foreground there.
+- `bb-spot.sh` (already in `ci/scripts/`, tested against a fake bitbake)
+  running inside the CROPS container; confirm bitbake gets SIGINT in the
+  foreground there. `spot-watch.sh` runs on the runner host (D24: the
+  container cannot reach the metadata service) and writes a flag file in the
+  workdir that `bb-spot.sh` reads; adapt both scripts and their tests, and
+  start `spot-watch.sh` from the runner AMI or the job's host-side step.
 - AWS Fault Injection Service action
   `aws:ec2:send-spot-instance-interruptions` on a sandbox runner mid-build.
 
