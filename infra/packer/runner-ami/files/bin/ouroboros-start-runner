@@ -42,7 +42,8 @@ region=""
 
 # Belt and braces: the SSM agent is not wanted on runner hosts (the image also
 # carries a drop-in that stops it starting).
-snap stop --disable amazon-ssm-agent >/dev/null 2>&1 || true
+# Bounded: snapd may still be seeding on first boot, and the EXIT trap is not set yet.
+timeout 30 snap stop --disable amazon-ssm-agent >/dev/null 2>&1 || true
 
 # Called through the EXIT trap, so shellcheck thinks it is unreachable.
 # shellcheck disable=SC2317

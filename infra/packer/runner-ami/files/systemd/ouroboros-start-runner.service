@@ -3,6 +3,7 @@ Description=Fetch the JIT config and run the ephemeral GitHub Actions runner
 After=network-online.target cloud-init.service docker.service ouroboros-nvme.service ouroboros-docker-user-fw.service
 Wants=network-online.target
 Requires=docker.service ouroboros-nvme.service ouroboros-docker-user-fw.service
+OnFailure=ouroboros-poweroff-on-failure.service
 
 [Service]
 # Root only to read the configuration and delete the SSM parameter; the script
