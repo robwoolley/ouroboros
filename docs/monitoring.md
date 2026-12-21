@@ -13,6 +13,64 @@ more than a few cents a month except where noted.
 | Cost Explorer views | Saved reports: monthly spend by service; daily spend grouped by `owner` (which agent or stack) and `env` (sandbox vs prod); EC2 Spot vs on-demand hours | M2 | Free in the console; the API costs $0.01 a request |
 | Monthly report | The orchestrator writes `docs/reports/<yyyy-mm>.md` with spend against $100, cost per build and what drove it, from Cost Explorer, with no account details | after two weeks of M5 builds | Free |
 
+## Cost estimate (M2, 2026-12-21)
+
+A steady-state monthly estimate before any runner exists. **These are assumptions,
+not measurements**: build counts and hours are unvalidated until real builds run
+in M5, and the figures were priced from the EC2 Spot price history for the
+region and public list prices, not entered into the AWS Pricing Calculator
+(follow-up for Rob: confirm the expected case there).
+
+Assumptions: a 16-vCPU instance-store NVMe runner (the `c6id`/`m6id` `4xlarge`
+class); Spot at about $0.40 an hour (the last three days ranged from about
+$0.23 to $0.55 across `c5d`, `c6id` and `m6id`); 10% of hours fall back to
+on-demand at about $0.81 an hour; 50 GB gp3 root volume; a public IPv4 address
+per running runner ($0.005 an hour); no NAT gateway; S3 reached through the free
+gateway endpoint; GHCR free; no cross-region transfer.
+
+| Item | Low | Expected | High |
+| --- | --- | --- | --- |
+| Build hours a month, with Spot-interruption retries | 64 | 146 | 354 |
+| What that is | weekly seed 4 h, 20 main pushes, 30 short PRs | weekly seed 6 h, 30 main pushes, 60 PRs | weekly seed 8 h, 60 main pushes, 120 PRs |
+| Runner compute (Spot plus 10% on-demand) | $28 | $64 | $156 |
+| S3 storage (60 / 120 / 250 GB at $0.023) | $1 | $3 | $6 |
+| S3 requests | $1 | $1 | $3 |
+| Root volumes, public IPv4, Lambda, logs, queues | $2 | $4 | $8 |
+| **Total** | **about $32** | **about $72** | **about $172** |
+
+Reading it:
+
+- The expected case fits the $100 budget; the high case does not, and it is
+  not far-fetched (PR volume doubling does it). Runner counts are capped
+  (`runners_maximum_count`), which limits parallelism, not total hours, so the
+  real limits are the budget alerts (50%, 80%, 100%, forecast), the job
+  `timeout-minutes` and the order of the levers below.
+- Compute is about 90% of the bill, so the levers are: build only what the
+  change affects (path filters), cancel superseded PR runs, keep the on-demand
+  share small, and keep the cache hit rate high (a warm sstate cache is what
+  makes a PR build minutes, not hours).
+- Revisit with measured hours after two weeks of M5 builds; the monthly report
+  replaces this estimate with actuals.
+
+### Guardrail check (spec 7.2, 2026-12-21)
+
+| Guardrail | State |
+| --- | --- |
+| Budget $100 with 50/80/100% and forecast alerts | In place (M0) |
+| Cost Anomaly Detection, daily e-mail | In place (M0) |
+| Account-level S3 Block Public Access | On (T2.1) |
+| MFA on the root account | On (the account summary reports it enabled) |
+| MFA / long-lived key on the one IAM user | Open: that user has a console login and one access key (T2.2 finding); Rob decides, see the T2.2 task file |
+| CloudTrail | **Not set up**: no trail exists. Follow-up proposed, see the note below |
+| S3 server access logging on the cache bucket | **Off**; optional, costs little, follow-up |
+| `project`, `owner`, `env` cost allocation tags | `project` and `owner` are visible to Billing but inactive; `env` is not offered yet (no billed resource has carried it). Activate with Rob's OK |
+
+CloudTrail note: the free tier covers one trail of management events per
+region; a trail writes log files to S3, which is a tiny cost. Proposed
+follow-up: a single-region trail (one region only, D4) to a separate private
+bucket, in the `bootstrap` stack, with Rob's OK. Data events on the cache
+bucket are not proposed (they bill per event).
+
 ## Build health
 
 | Tool | What it shows | Set up in |

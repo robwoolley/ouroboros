@@ -24,8 +24,8 @@
        {"id": "T2.1", "title": "Storage stack: cache bucket, network, S3 gateway endpoint", "status": "done"},
        {"id": "T2.2", "title": "IAM stack: GitHub OIDC provider and roles", "status": "done"},
        {"id": "T2.3", "title": "awscli v2 in the build image", "status": "done"},
-       {"id": "T2.4", "title": "OIDC smoke job", "status": "in_progress"},
-       {"id": "T2.5", "title": "Cost allocation tags and cost estimate", "status": "drafted"},
+       {"id": "T2.4", "title": "OIDC smoke job", "status": "done"},
+       {"id": "T2.5", "title": "Cost allocation tags and cost estimate", "status": "in_progress"},
        {"id": "T2.6", "title": "Verify M2", "status": "todo"}
      ]},
     {"id": "M3", "title": "Self-hosted Spot runners", "status": "todo", "tasks": []},
