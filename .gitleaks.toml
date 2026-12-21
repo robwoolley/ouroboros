@@ -37,6 +37,10 @@ description = "Placeholders and documentation"
 regexes = [
   '''123456789012''',
   '''<account-id>''',
+  # AWS CLI Team public key fingerprint (published by AWS, not a secret),
+  # pinned in ci/container/Dockerfile and
+  # docs/milestones/M2/T2.3-awscli-in-image.md.
+  '''\bFB5DB77FD5C118B80511ADA8A6310ACC4672475C\b''',
 ]
 paths = [
   '''\.gitleaks\.toml''',
