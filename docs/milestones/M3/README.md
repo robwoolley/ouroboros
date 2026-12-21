@@ -38,9 +38,10 @@ builds and an on-demand pool for retries, scaling to zero when idle.
   organisation, to restrict runners by workflow, is an option for Rob.
 - The caps do not bound spend. Worst case, 2 Spot plus 1 on-demand running all
   month is about $1,000 against the $100 budget; the expected $72 is not the
-  worst case. T3.3 adds a hard instance lifetime, a queued-job check, reserved
-  concurrency, API throttling and a dead-letter queue; T3.6 alarms on running
-  hours.
+  worst case. T3.3 adds a queued-job check and a dead-letter queue; the module
+  has no API throttle and no maximum instance lifetime, so the bounds are the
+  repository allow-list, reserved concurrency, the queue and the host watchdog
+  in the AMI; T3.6 alarms on running hours.
 - `spot-watch.sh` and `bb-spot.sh` stay unused until M6.
 
 ## Tasks
