@@ -6,8 +6,8 @@ of the [spec](../spec.md). Live status is in [status.json](../status.json).
 
 | # | Milestone | Gate | Status |
 | --- | --- | --- | --- |
-| [M0](M0/README.md) | Workspace and guardrails | budget alerts; quota checked; `checks.yml` green | in progress |
-| [M1](M1/README.md) | CI skeleton and dry run (GitHub-hosted) | T01; `bitbake --dry-run ros-image-core` exits 0 | drafted |
+| [M0](M0/README.md) | Workspace and guardrails | budget alerts; quota checked; `checks.yml` green | done |
+| [M1](M1/README.md) | CI skeleton and dry run (GitHub-hosted) | T01; `bitbake --dry-run ros-image-core` exits 0 | done |
 | [M2](M2/README.md) | AWS foundations | dry-run job assumes the read role via OIDC; T03 (S3) | todo |
 | [M3](M3/README.md) | Self-hosted Spot runners | T02; dry run on `ouroboros-spot` | todo |
 | [M4](M4/README.md) | Cache plumbing | `zlib-native` uploads only when trusted | todo |
