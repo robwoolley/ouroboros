@@ -91,7 +91,7 @@ flowchart LR
     crops[CROPS container<br/>kas + bitbake via bb-spot.sh]
   end
   crops -->|1. sstate + downloads| cdn[Yocto sstate CDN<br/>+ hashserv.yoctoproject.org]
-  crops -->|2. read; trusted jobs write| s3[(Private S3 bucket<br/>sstate/ downloads/ manifests/ logs/)]
+  crops -->|2. read; main and seed jobs write| s3[(Private S3 bucket<br/>sstate/ downloads/ manifests/ logs/)]
   crops -->|image pull| ghcr[GHCR: crops-ci image]
   s3 ---|gateway endpoint, no NAT| runner
 ```
@@ -100,8 +100,10 @@ Read order on every build: local NVMe, then the Yocto CDN, then the private
 S3 bucket. In phase 1, hashes come from a per-job hashserv
 (`BB_HASHSERVE = "auto"`) whose SQLite database is restored from and saved to
 S3, with Yocto's server as upstream; an always-on server comes later (A5).
-Only trusted jobs write: pushes to main, same-repo PRs and the seed job
-upload sstate and downloads after each task, plus a manifest at the end.
+Only trusted jobs write: pushes to main and the seed job upload sstate and
+downloads after each task, plus a manifest at the end. Same-repository PR
+builds read the cache and do not write it (D20). Fork PRs get no AWS
+credentials at all, because GitHub issues them no OIDC token (D21).
 
 ## 3. Shared contracts
 
@@ -123,8 +125,7 @@ consumes it.
   python3-websockets and refreshes the Ubuntu packages; awscli v2 arrives in
   M2 and boto3 in M4. The image goes to GHCR
   (`ghcr.io/robwoolley/ouroboros/crops-ci`), tagged with the git SHA, and is
-  always used by digest. Whether to also mirror it to ECR is decided in M2
-  (decision D7).
+  always used by digest; it is not mirrored to ECR (D7).
 - **User mapping:** start with `--workdir=<workdir>`. The container takes
   the UID and GID of the workdir's owner for its user
   ([poky-container](https://github.com/crops/poky-container)), so the
@@ -194,7 +195,7 @@ ouroboros/
 | `CI_BUCKET` | repo variable (M2) | set from Terraform output | S3 bucket name; never written into git |
 | `CI_REGION` | repo variable (M2) | the M0 region | AWS region |
 | `AWS_ROLE_READ` / `AWS_ROLE_WRITE` | repo variables (M2) | from Terraform output | role ARNs; never written into git |
-| `CACHE_WRITE` | workflow | `1` on trusted events, `0` on fork PRs | adds `cache-write.yml` |
+| `CACHE_WRITE` | workflow | `1` on pushes to main and the seed job, `0` on every pull request | adds `cache-write.yml` |
 | `HASHSERV_URL` | repo variable | `auto` in phase 1 | hash-equivalence server |
 | `SPOT_FORCE_AFTER` | workflow | `90` | seconds before a forced stop |
 
@@ -206,11 +207,11 @@ repository.
 
 | Prefix | Written by | Read by |
 | --- | --- | --- |
-| `sstate/` | trusted jobs via mirror_updates | all jobs |
-| `downloads/` | trusted jobs via mirror_updates | all jobs |
-| `manifests/<release>/<distro>/<branch>/<run-id>.txt.zst` | every successful trusted job | pruner |
+| `sstate/` | main and seed jobs via mirror_updates | all jobs |
+| `downloads/` | main and seed jobs via mirror_updates | all jobs |
+| `manifests/<release>/<distro>/<branch>/<run-id>.txt.zst` | every successful main or seed job | pruner |
 | `logs/<run-id>/` | every job | people, pruner report |
-| `hashserv/db.sqlite.zst` | trusted jobs (phase 1) | all jobs |
+| `hashserv/db.sqlite.zst` | main and seed jobs (phase 1) | all jobs |
 | `hashserv/backup/<date>.sqlite.zst` | hashserv host, daily (later) | restore only |
 
 Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
@@ -222,7 +223,7 @@ Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
 | --- | --- |
 | Build exit codes | 0 success · 1 build failure · 2 config or setup error · 75 Spot interruption |
 | Runner labels | `ouroboros-spot` (builds) · `ouroboros-ondemand` (seed retries, Spot retries) |
-| IAM roles | `ouroboros-ci-read` (fork PRs: S3 read) · `ouroboros-ci-write` (main, same-repo PRs, seed: S3 read/write) · `ouroboros-ci-prune` (delete under `sstate/`) |
+| IAM roles | `ouroboros-ci-read` (same-repo PRs and main: S3 read) · `ouroboros-ci-write` (main and the seed job only: S3 read/write) · `ouroboros-ci-prune` (main only: delete under `sstate/` and `downloads/`) |
 | Resource prefix | `ouroboros-` in the `prod` workspace, `ouroboros-sandbox-` in `sandbox` |
 | Tags | `project=ouroboros`, `owner=<agent or stack>`, `env=<workspace>` on every resource |
 
@@ -322,7 +323,7 @@ a baseline. Tests are for `ros-image-core` on `qemux86-64` until M8.
 | --- | --- | --- |
 | T01 | Container identity | Files created by `crops-run.sh touch x` belong to the runner user; `id -u` inside isn't 0 |
 | T02 | Runner start and stop | A job on `ouroboros-spot` starts in under 3 min; the instance is gone within 5 min of job end |
-| T03 | Cache isolation | A fork-PR job's `aws s3 cp` to the bucket is refused (and, once an always-on hashserv exists, its hash reports are refused) |
+| T03 | Cache isolation | A same-repo PR job with the read role is refused when it writes to the bucket, with `AccessDenied` (and, once an always-on hashserv exists, its hash reports are refused). A fork PR gets no AWS credentials; that cannot be run live, so the verifier checks that the roles' trust policies match nothing but this repository and that the AWS jobs are skipped for forks |
 | T04 | Cold seed | `cache-seed.yml` on an empty bucket completes and uploads sstate, downloads and a manifest |
 | T05 | Warm build | The same commit built after T04 finishes in under 60 min and sstate misses are under 5% of wanted tasks |
 | T06 | Yocto mirror use | In T05's sstate summary, oe-core tasks come from the Yocto CDN, not from S3 |
@@ -341,10 +342,10 @@ Production changes go through Rob.
 
 ### 7.1 Security checklist (the security reviewer blocks a merge on any miss)
 
-- [ ] No `pull_request_target` anywhere; fork PRs run with the read role
+- [ ] No `pull_request_target` anywhere; fork PRs get no AWS credentials (GitHub issues them no OIDC token); same-repo PRs run with the read role only
 - [ ] Fork-PR workflows require approval before they run on self-hosted runners
 - [ ] AWS credentials come only from OIDC; no access keys in secrets, files or AMIs
-- [ ] Each role's trust policy pins `repo:robwoolley/ouroboros` and the `ref` or `event`; the write role excludes fork PRs
+- [ ] Each role's trust policy pins `repo:robwoolley/ouroboros` and the `ref` or `event`; the write and prune roles are limited to `refs/heads/main` (and the seed workflow) and exclude every pull request; `StringEquals` only, no wildcards
 - [ ] Runners are ephemeral and a runner never takes a second job
 - [ ] Bucket has Block Public Access on and no bucket policy grants `*`
 - [ ] Third-party actions are pinned to a commit SHA
@@ -472,6 +473,8 @@ Details and setup steps are in [monitoring.md](monitoring.md).
 - Added the public-repository rules (7.4), test T13, the milestone and
   task documents (5.2) and the monitoring section (9).
 - Runner labels, roles and prefixes renamed from `metaros-` to `ouroboros-`.
-- The build image goes to GHCR first; ECR is an open question for M2.
+- The build image goes to GHCR, public, by digest (D7, D18); ECR is not used.
 - Container additions are staged: kas and zstd in M1, awscli in M2, boto3
   in M4.
+- Cache writes are limited to `main` and the seed job (D20), and fork PRs get no
+  AWS credentials (D21); the roles and test T03 were reworded to match.

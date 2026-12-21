@@ -1,6 +1,6 @@
 # M2: AWS foundations
 
-Status: in_progress · Gate: the dry-run job assumes `ouroboros-ci-read` through OIDC and lists the cache bucket; a fork-PR-style token cannot write (T03, S3 part)
+Status: in_progress · Gate: the dry-run job assumes `ouroboros-ci-read` through OIDC and lists the cache bucket; a same-repo PR job holding the read role is refused a write with `AccessDenied` (T03, S3 part); fork PRs get no credentials (D21)
 
 ## Objective
 
@@ -25,10 +25,19 @@ AWS credentials without any stored key.
 - Decide D7 (GHCR vs ECR) and confirm the cost estimate with the AWS Pricing
   Calculator.
 
-## Planned tasks
+## Tasks
 
-T2.1 storage stack · T2.2 IAM/OIDC stack · T2.3 awscli in the image ·
-T2.4 OIDC smoke job in dry-run.yml · T2.5 cost tags and estimate · T2.6 verify
+| Task | Owner | Status | Doc |
+| --- | --- | --- | --- |
+| T2.1 Storage stack: cache bucket, network, S3 gateway endpoint | infra | drafted | [T2.1](T2.1-storage-stack.md) |
+| T2.2 IAM stack: GitHub OIDC provider and roles | infra | drafted | [T2.2](T2.2-iam-oidc-stack.md) |
+| T2.3 awscli v2 in the build image | container-build | drafted | [T2.3](T2.3-awscli-in-image.md) |
+| T2.4 OIDC smoke job in dry-run.yml | workflows | drafted | [T2.4](T2.4-oidc-smoke-job.md) |
+| T2.5 Cost allocation tags and cost estimate | orchestrator | drafted | [T2.5](T2.5-cost-tags-and-estimate.md) |
+| T2.6 Verify M2 | verifier | todo | [T2.6](T2.6-verify.md) |
+
+Order: T2.1 first; T2.2 after T2.1 (the roles name the bucket); T2.3 is
+independent; T2.4 needs T2.1 to T2.3; T2.5 once resources have billed; T2.6 last.
 
 ## Implementation
 

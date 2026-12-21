@@ -19,7 +19,15 @@
        {"id": "T1.5", "title": "Repository checks workflow", "status": "done"},
        {"id": "T1.6", "title": "Verify M1", "status": "done"}
      ]},
-    {"id": "M2", "title": "AWS foundations", "status": "in_progress", "tasks": []},
+    {"id": "M2", "title": "AWS foundations", "status": "in_progress",
+     "tasks": [
+       {"id": "T2.1", "title": "Storage stack: cache bucket, network, S3 gateway endpoint", "status": "drafted"},
+       {"id": "T2.2", "title": "IAM stack: GitHub OIDC provider and roles", "status": "drafted"},
+       {"id": "T2.3", "title": "awscli v2 in the build image", "status": "drafted"},
+       {"id": "T2.4", "title": "OIDC smoke job in dry-run.yml", "status": "drafted"},
+       {"id": "T2.5", "title": "Cost allocation tags and cost estimate", "status": "drafted"},
+       {"id": "T2.6", "title": "Verify M2", "status": "todo"}
+     ]},
     {"id": "M3", "title": "Self-hosted Spot runners", "status": "todo", "tasks": []},
     {"id": "M4", "title": "Cache plumbing", "status": "todo", "tasks": []},
     {"id": "M5", "title": "ros-image-core cold seed and warm rebuild", "status": "todo", "tasks": []},
