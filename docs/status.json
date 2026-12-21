@@ -1,6 +1,6 @@
 {
   "updated": "2026-12-20",
-  "current_milestone": "M0",
+  "current_milestone": "M1",
   "milestones": [
     {"id": "M0", "title": "Workspace and guardrails", "status": "done",
      "tasks": [
@@ -10,7 +10,7 @@
        {"id": "T0.4", "title": "Bootstrap: budget, anomaly alerts, state bucket", "status": "done"},
        {"id": "T0.5", "title": "Create and push the public GitHub repository", "status": "done"}
      ]},
-    {"id": "M1", "title": "CI skeleton and dry run", "status": "drafted",
+    {"id": "M1", "title": "CI skeleton and dry run", "status": "in_progress",
      "tasks": [
        {"id": "T1.1", "title": "Derived CROPS container and GHCR workflow", "status": "drafted"},
        {"id": "T1.2", "title": "crops-run.sh", "status": "drafted"},
