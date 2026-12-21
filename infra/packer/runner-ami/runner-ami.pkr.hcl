@@ -132,9 +132,11 @@ build {
     destination = "/tmp/ouroboros-ami/aws-cli-team.asc"
   }
 
+  # A custom execute_command must carry {{ .Vars }} itself, or Packer's
+  # environment_vars are never set. The variables go in front of sudo and -E keeps them.
   provisioner "shell" {
     script          = "${path.root}/scripts/provision.sh"
-    execute_command = "sudo -E bash '{{ .Path }}'"
+    execute_command = "{{ .Vars }} sudo -E bash '{{ .Path }}'"
     environment_vars = [
       "DEBIAN_FRONTEND=noninteractive",
       "DOCKER_KEY_FPR=${local.docker_key_fpr}",
@@ -153,7 +155,7 @@ build {
   # stays open after its key is deleted; it only has to shut the instance down.
   provisioner "shell" {
     script          = "${path.root}/scripts/cleanup.sh"
-    execute_command = "sudo -E bash '{{ .Path }}'"
+    execute_command = "{{ .Vars }} sudo -E bash '{{ .Path }}'"
     environment_vars = [
       "DEBIAN_FRONTEND=noninteractive",
     ]

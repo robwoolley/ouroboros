@@ -17,13 +17,24 @@ SRC=/tmp/ouroboros-ami
 RUNNER_USER=runner
 RUNNER_DIR=/opt/actions-runner
 
+missing=""
 for v in DOCKER_KEY_FPR DOCKER_CE_VERSION DOCKER_CE_CLI_VERSION CONTAINERD_IO_VERSION \
          RUNNER_VERSION RUNNER_SHA256 AWSCLI_VERSION AWSCLI_KEY_FPR WATCHDOG_MAX_MINUTES; do
-    [ -n "${!v:-}" ] || { echo "missing required variable $v" >&2; exit 1; }
+    if [ -z "${!v:-}" ]; then missing="$missing $v"; fi
 done
+if [ -n "$missing" ]; then
+    echo "missing required variable(s):$missing" >&2
+    exit 1
+fi
 case "$WATCHDOG_MAX_MINUTES" in
     '' | *[!0-9]*) echo "WATCHDOG_MAX_MINUTES must be a whole number" >&2; exit 1 ;;
 esac
+# DRY_RUN_CHECK_ENV=1: stop here (used to test the variable wiring without
+# touching the system).
+if [ "${DRY_RUN_CHECK_ENV:-}" = 1 ]; then
+    echo "environment ok"
+    exit 0
+fi
 
 curl_get() { curl -fsSL --proto '=https' --tlsv1.2 --proto-redir '=https' --retry 3 "$@"; }
 
@@ -44,6 +55,8 @@ single_key_fpr() {
 }
 
 echo "== base packages"
+# Never prompt about restarting services after upgrades.
+export NEEDRESTART_MODE=a
 # Packer starts provisioning while cloud-init may still hold the apt lock.
 cloud-init status --wait >/dev/null 2>&1 || true
 apt-get update
@@ -80,7 +93,7 @@ usermod -aG docker "$RUNNER_USER"
 passwd -l "$RUNNER_USER"
 RUNNER_UID="$(id -u "$RUNNER_USER")"
 [ "$RUNNER_UID" != 0 ]
-if grep -rIq "$RUNNER_USER" /etc/sudoers /etc/sudoers.d 2>/dev/null; then
+if grep -rIEq "^[^#]*\\b${RUNNER_USER}\\b" /etc/sudoers /etc/sudoers.d 2>/dev/null; then
     echo "runner user must not appear in sudoers" >&2
     exit 1
 fi
@@ -131,7 +144,7 @@ rm -rf "$work"
 # Same user and group names; the start script chowns again at boot (upstream does).
 chown -R "$RUNNER_USER:$RUNNER_USER" "$RUNNER_DIR"
 # Pre-create the runner's .env and .path (as env.sh does at first start).
-(cd "$RUNNER_DIR" && setpriv --reuid="$RUNNER_USER" --regid="$RUNNER_USER" --init-groups \
+(cd "$RUNNER_DIR" && setpriv --reuid="$RUNNER_UID" --regid="$(id -g "$RUNNER_USER")" --init-groups \
     env -i HOME="/home/$RUNNER_USER" PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" ./env.sh)
 # Self-update: JIT runners never run config.sh, so --disableupdate cannot be
 # passed (see README.md, "Runner self-update"). The pin is the first control.
