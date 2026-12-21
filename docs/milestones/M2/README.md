@@ -32,8 +32,8 @@ AWS credentials without any stored key.
 | T2.1 Storage stack: cache bucket, network, S3 gateway endpoint | infra | done | [T2.1](T2.1-storage-stack.md) |
 | T2.2 IAM stack: GitHub OIDC provider and roles | infra | done | [T2.2](T2.2-iam-oidc-stack.md) |
 | T2.3 awscli v2 in the build image | container-build | done | [T2.3](T2.3-awscli-in-image.md) |
-| T2.4 OIDC smoke job | workflows | in_progress | [T2.4](T2.4-oidc-smoke-job.md) |
-| T2.5 Cost allocation tags and cost estimate | orchestrator | drafted | [T2.5](T2.5-cost-tags-and-estimate.md) |
+| T2.4 OIDC smoke job | workflows | done | [T2.4](T2.4-oidc-smoke-job.md) |
+| T2.5 Cost allocation tags and cost estimate | orchestrator | in_progress | [T2.5](T2.5-cost-tags-and-estimate.md) |
 | T2.6 Verify M2 | verifier | todo | [T2.6](T2.6-verify.md) |
 
 Order: T2.1 first; T2.2 after T2.1 (the roles name the bucket); T2.3 is
