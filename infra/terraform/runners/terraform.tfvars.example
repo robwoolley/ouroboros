@@ -1,0 +1,19 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. Never commit the copy.
+# The GitHub App values go in runners.auto.tfvars (git-ignored), see
+# runners.auto.tfvars.example.
+region = "us-east-2"
+
+# Outputs of the storage stack, same workspace:
+#   (cd ../storage && tofu output -raw vpc_id)
+#   (cd ../storage && tofu output -json subnet_ids)
+vpc_id     = "vpc-0123456789abcdef0"
+subnet_ids = ["subnet-0123456789abcdef0", "subnet-0fedcba9876543210"]
+
+# After the Packer build (T3.2) the newest tagged AMI is found by itself; to pin one:
+# ami_id = "ami-0123456789abcdef0"
+
+# Plan only, before any AMI exists. Never apply with this:
+# allow_placeholder_ami = true
+
+# github_owner = "robwoolley"
+# github_repo  = "ouroboros"
