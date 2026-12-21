@@ -1,8 +1,9 @@
 # M1: set up the meta-ros build environment in the CROPS container and run
 # "bitbake --dry-run" for ros-image-core on a GitHub-hosted runner.
 #
-# No AWS is involved yet. The job needs the CROPS_IMAGE repository variable,
-# set from the container workflow's summary.
+# No AWS is involved yet and no secrets are used: the CROPS image package is
+# public (D18), so the pull needs no login. The job needs the CROPS_IMAGE
+# repository variable, set from the container workflow's summary.
 
 name: dry-run
 
@@ -30,7 +31,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 concurrency:
   group: dry-run-${{ github.ref }}
@@ -61,13 +61,6 @@ jobs:
         with:
           path: ouroboros
           persist-credentials: false
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: kas checkout and bitbake --dry-run
         run: ouroboros/ci/scripts/crops-run.sh ouroboros/ci/scripts/dry-run.sh
