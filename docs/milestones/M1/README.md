@@ -29,7 +29,7 @@ independent; T1.6 is last.
 
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
-| T1.1 Derived CROPS container and GHCR workflow | container-build + workflows | in_progress | [T1.1](T1.1-container.md) |
+| T1.1 Derived CROPS container and GHCR workflow | container-build + workflows | done | [T1.1](T1.1-container.md) |
 | T1.2 crops-run.sh | workflows | drafted | [T1.2](T1.2-crops-run.md) |
 | T1.3 kas configuration from the meta-ros build branch | container-build | drafted | [T1.3](T1.3-kas-config.md) |
 | T1.4 Dry-run script and workflow | workflows | drafted | [T1.4](T1.4-dry-run.md) |

@@ -12,7 +12,7 @@
      ]},
     {"id": "M1", "title": "CI skeleton and dry run", "status": "in_progress",
      "tasks": [
-       {"id": "T1.1", "title": "Derived CROPS container and GHCR workflow", "status": "in_progress"},
+       {"id": "T1.1", "title": "Derived CROPS container and GHCR workflow", "status": "done"},
        {"id": "T1.2", "title": "crops-run.sh", "status": "drafted"},
        {"id": "T1.3", "title": "kas configuration from the meta-ros build branch", "status": "drafted"},
        {"id": "T1.4", "title": "Dry-run script and workflow", "status": "drafted"},
