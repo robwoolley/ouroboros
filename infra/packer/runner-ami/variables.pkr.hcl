@@ -10,7 +10,7 @@ variable "env" {
 
   validation {
     condition     = contains(["sandbox", "prod"], var.env)
-    error_message = "env must be sandbox or prod."
+    error_message = "The env must be sandbox or prod."
   }
 }
 
