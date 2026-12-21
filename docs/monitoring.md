@@ -63,7 +63,7 @@ Reading it:
 | MFA / long-lived key on the one IAM user | Open: that user has a console login and one access key (T2.2 finding); Rob decides, see the T2.2 task file |
 | CloudTrail | **Not set up**: no trail exists. Follow-up proposed, see the note below |
 | S3 server access logging on the cache bucket | **Off**; optional, costs little, follow-up |
-| `project`, `owner`, `env` cost allocation tags | `project` and `owner` are visible to Billing but inactive; `env` is not offered yet (no billed resource has carried it). Activate with Rob's OK |
+| `project`, `owner`, `env` cost allocation tags | `project` and `owner` activated 2026-12-21 (Rob's OK); `env` is not offered yet (no billed resource has carried it), so activate it after the first billable resources in M3 |
 
 CloudTrail note: the free tier covers one trail of management events per
 region; a trail writes log files to S3, which is a tiny cost. Proposed
