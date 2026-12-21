@@ -192,9 +192,9 @@ ouroboros/
 | `CROPS_IMAGE` | repo variable | `ghcr.io/robwoolley/ouroboros/crops-ci@sha256:…` | build container, by digest |
 | `WORKDIR` | workflow / runner AMI | `$GITHUB_WORKSPACE`, later `/mnt/nvme/work` | the CROPS workdir |
 | `KAS_WORK_DIR`, `DL_DIR`, `SSTATE_DIR` | dry-run.sh / build script | under `WORKDIR` | kas and bitbake directories |
-| `CI_BUCKET` | repo variable (M2) | set from Terraform output | S3 bucket name; never written into git |
+| `CI_BUCKET` | repo secret (M2, D22) | set from Terraform output | S3 bucket name; never written into git; a secret so logs mask it |
 | `CI_REGION` | repo variable (M2) | the M0 region | AWS region |
-| `AWS_ROLE_READ` / `AWS_ROLE_WRITE` | repo variables (M2) | from Terraform output | role ARNs; never written into git |
+| `AWS_ROLE_READ` / `AWS_ROLE_WRITE` | repo secrets (M2, D22) | from Terraform output | role ARNs (they embed the account ID); never written into git; secrets so logs mask them |
 | `CACHE_WRITE` | workflow | `1` on pushes to main and the seed job, `0` on every pull request | adds `cache-write.yml` |
 | `HASHSERV_URL` | repo variable | `auto` in phase 1 | hash-equivalence server |
 | `SPOT_FORCE_AFTER` | workflow | `90` | seconds before a forced stop |
@@ -478,3 +478,4 @@ Details and setup steps are in [monitoring.md](monitoring.md).
   in M4.
 - Cache writes are limited to `main` and the seed job (D20), and fork PRs get no
   AWS credentials (D21); the roles and test T03 were reworded to match.
+- The bucket name and role ARNs are repository secrets, not variables (D22): GitHub prints variable values unmasked in public logs.

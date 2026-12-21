@@ -1,0 +1,142 @@
+# M2: prove that CI gets AWS credentials from OIDC with no stored key.
+# The job assumes the read-only role, lists the cache bucket, and shows that a
+# write with that role is refused with AccessDenied.
+#
+# Why its own workflow and not a job in dry-run.yml: a dispatch costs seconds
+# instead of starting the 90-minute bitbake dry run, and the OIDC permission
+# stays in a file that holds nothing else.
+#
+# Expected failures, not defects:
+# - Dispatching from a feature branch fails at assume-role, by design: the read
+#   role trusts only pull_request events and main. Run it from main.
+# - Fork PRs skip the job (D21); they would get no OIDC token anyway.
+#
+# The repository is public: this job never prints the bucket name, role ARN,
+# account ID or bucket contents. Values are masked as defence in depth.
+#
+# The path filter means later PRs do not re-run this job; the T2.6 gate
+# dispatches it from main.
+#
+# Needs the repository secrets AWS_ROLE_READ and CI_BUCKET (D22: GitHub masks
+# secrets in logs) and the repository variable CI_REGION.
+
+name: oidc-smoke
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/oidc-smoke.yml"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/oidc-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oidc-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      BUCKET: ${{ secrets.CI_BUCKET }}
+      REGION: ${{ vars.CI_REGION }}
+      ROLE_ARN: ${{ secrets.AWS_ROLE_READ }}
+    steps:
+      - name: Check configuration
+        run: |
+          for name in BUCKET REGION ROLE_ARN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::A required setting is not set (secrets CI_BUCKET and AWS_ROLE_READ, variable CI_REGION): $name."
+              exit 2
+            fi
+          done
+          # Mask first so that a failed check below cannot leak the value.
+          echo "::add-mask::$BUCKET"
+          echo "::add-mask::$ROLE_ARN"
+          if ! [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
+            echo "::error::CI_BUCKET is not a valid bucket name."
+            exit 2
+          fi
+          if ! [[ "$REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]]; then
+            echo "::error::CI_REGION is not a valid region name."
+            exit 2
+          fi
+          if ! [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]]; then
+            echo "::error::AWS_ROLE_READ is not a valid role ARN."
+            exit 2
+          fi
+
+      - name: Check out ouroboros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assume the read role through OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_READ }}
+          aws-region: ${{ vars.CI_REGION }}
+          audience: sts.amazonaws.com
+          role-session-name: ouroboros-smoke-${{ github.run_id }}
+          role-duration-seconds: 900
+
+      - name: Check the assumed role
+        run: |
+          if ! arn="$(aws sts get-caller-identity --query Arn --output text 2>/dev/null)"; then
+            echo "::error::Could not read the caller identity."
+            exit 1
+          fi
+          echo "::add-mask::$arn"
+          if [[ "$arn" != *":assumed-role/"*"ci-read/"* ]]; then
+            echo "::error::The credentials are not the ci-read role."
+            exit 1
+          fi
+          echo "Assumed role name ends in ci-read: ok"
+
+      - name: Read test (list the bucket)
+        run: |
+          if ! aws s3api list-objects-v2 --bucket "$BUCKET" --max-items 1 --query 'length(Contents||`[]`)' > /dev/null 2>&1; then
+            echo "::error::Listing the cache bucket failed."
+            exit 1
+          fi
+          echo "listing ok"
+
+      - name: Write test (must be refused)
+        run: |
+          probe="$RUNNER_TEMP/one-byte"
+          printf 'x' > "$probe"
+          rc=0
+          err="$(aws s3 cp "$probe" "s3://$BUCKET/smoke/deny-test" 2>&1 > /dev/null)" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::The read role wrote to the bucket. Delete smoke/deny-test by hand and check the read role's policy."
+            exit 1
+          fi
+          # Only an access-denied refusal counts; a wrong bucket, a network
+          # error or a bad region must not pass. The raw error is not printed:
+          # it can contain the role ARN with the account ID.
+          if [[ "$err" != *"(AccessDenied) when calling the PutObject operation"* ]]; then
+            echo "::error::The write failed, but not with AccessDenied on PutObject (exit code $rc)."
+            exit 1
+          fi
+          echo "write refused with AccessDenied, as required"
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "### OIDC smoke test"
+            echo
+            echo "- Assumed the read role through OIDC (no stored key)."
+            echo "- Listed the cache bucket: ok."
+            echo "- Write with the read role: refused with AccessDenied, as required."
+          } >> "$GITHUB_STEP_SUMMARY"
