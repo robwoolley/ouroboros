@@ -1,6 +1,6 @@
 {
   "updated": "2026-12-20",
-  "current_milestone": "M1",
+  "current_milestone": "M2",
   "milestones": [
     {"id": "M0", "title": "Workspace and guardrails", "status": "done",
      "tasks": [
@@ -19,7 +19,7 @@
        {"id": "T1.5", "title": "Repository checks workflow", "status": "done"},
        {"id": "T1.6", "title": "Verify M1", "status": "done"}
      ]},
-    {"id": "M2", "title": "AWS foundations", "status": "todo", "tasks": []},
+    {"id": "M2", "title": "AWS foundations", "status": "in_progress", "tasks": []},
     {"id": "M3", "title": "Self-hosted Spot runners", "status": "todo", "tasks": []},
     {"id": "M4", "title": "Cache plumbing", "status": "todo", "tasks": []},
     {"id": "M5", "title": "ros-image-core cold seed and warm rebuild", "status": "todo", "tasks": []},
