@@ -7,6 +7,7 @@ later. Run: python3 -I ci/scripts/check-write-manifest.py
 """
 
 import http.server
+import importlib.util
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 SCRIPTS = os.path.dirname(os.path.realpath(__file__))
 SCRIPT = os.path.join(SCRIPTS, "write-manifest.sh")
@@ -193,6 +195,35 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assert_nothing_uploaded()
 
+    def test_depth_limit(self):
+        deepest = "d/" * 16 + "sstate:a.tar.zst"  # MAX_DEPTH directories
+        self.put(deepest)
+        code, output = self.run_script()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.manifest(), [deepest])
+        shutil.rmtree(os.path.join(self.tmp, "stub", "s3"))
+        self.put("d/" * 17 + "sstate:b.tar.zst")
+        code, output = self.run_script()
+        self.assertEqual(code, 1, output)
+        self.assertIn("too deeply nested", output)
+        self.assert_nothing_uploaded()
+
+    def test_entry_limit(self):
+        # In this process, so that the limit can be lowered.
+        spec = importlib.util.spec_from_file_location(
+            "write_manifest", os.path.join(SCRIPTS, "write-manifest.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for name in ("a", "b", "c"):
+            self.put("sstate:%s.tar.zst" % name)
+        with mock.patch.dict(os.environ, {"WORKDIR": self.work}):
+            with mock.patch.object(module.cs, "MAX_ENTRIES", 3):
+                self.assertEqual(len(module.list_sstate(["cache", "sstate"]).paths), 3)
+            with mock.patch.object(module.cs, "MAX_ENTRIES", 2):
+                with self.assertRaisesRegex(module.cs.Fatal, "too many entries") as caught:
+                    module.list_sstate(["cache", "sstate"])
+        self.assertEqual(caught.exception.code, 1)
+
     def test_nothing_to_list(self):
         self.assertEqual(self.run_script()[0], 1)
         os.rmdir(self.sstate)
@@ -216,7 +247,8 @@ class ManifestTest(unittest.TestCase):
         self.put("sstate:a.tar.zst")
         for changes in ({"CACHE_WRITE": "0"}, {"CACHE_WRITE": None},
                         {"YOCTO_RELEASE": "scarthgap"}, {"ROS_DISTRO": "../x"},
-                        {"ROS_DISTRO": None}, {"GITHUB_REF": "refs/pull/1/merge"},
+                        {"ROS_DISTRO": None}, {"ROS_DISTRO": "jazzy"},
+                        {"GITHUB_REF": "refs/pull/1/merge"},
                         {"GITHUB_REF": "refs/heads/a/b"}, {"GITHUB_RUN_ID": "1/2"},
                         {"CI_BUCKET": None}, {"AWS_ROLE_WRITE": None},
                         {"SSTATE_DIR": os.path.join(self.tmp, "outside")},
