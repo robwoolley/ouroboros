@@ -833,7 +833,12 @@ def finish_loop():
     result = json.loads(text)
     say("uploaded %d files, %d bytes; %d failed, %d rejected" % (
         result["uploaded"], result["bytes"], result["failed"], result["rejected"]))
-    if result["failed"] or result["rejected"]:
+    if result["rejected"]:
+        raise Fatal("the outbox was not fully uploaded")
+    if result["failed"]:
+        # Failed uploads and the drain limit: the step still fails, but the
+        # hash database may be saved (see cmd_save).
+        write_state("drain", "incomplete")
         raise Fatal("the outbox was not fully uploaded")
     write_state("drain", "ok")
     return 0
@@ -1046,8 +1051,15 @@ def cmd_save(build_exit):
         return skip("the build did not stop cleanly (exit %s)" % build_exit, 0)
     if read_state("restore") not in ("ok", "absent", "corrupt"):
         return skip("the restore failed or did not run", 1)
-    if read_state("drain") != "ok":
+    # An object that did not reach S3 is a cache miss next time. Without the
+    # database, the objects that did reach it under an equivalent hash would be
+    # missed as well, so an incomplete upload still saves. A rejected file, a
+    # loop that died or hung and no drain at all do not.
+    drained = read_state("drain")
+    if drained not in ("ok", "incomplete"):
         return skip("the outbox drain failed or did not run", 1)
+    if drained == "incomplete":
+        annotate("warning", "some objects were not uploaded; saving the hash database anyway")
     if containers_running():
         return skip("a container is running, or docker did not answer", 1)
     work = scratch("save")
