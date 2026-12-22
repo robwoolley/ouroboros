@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -50,6 +51,17 @@ MAX_LOG = 200 * 1024 ** 2
 MAX_DEPTH = 16
 MAX_ENTRIES = 500000
 CLI_TIMEOUT = 3600
+STAGING_RESERVE = 512 * 1024 ** 2
+INTEGRITY_BUDGET = 900
+PROGRESS_STEPS = 100000
+MAX_LISTED_REJECTIONS = 100
+LOG_TAIL = 64 * 1024
+DRAIN_GRACE = 60
+# What zstd (1.4.8 on the host, or later) says about input that is not a sound
+# zstd stream. Anything else it says is a failure of this host.
+ZSTD_BAD_DATA = re.compile(
+    r"unsupported format|not in zstd format|[Uu]nknown frame descriptor|unknown header|"
+    r"Corrupted block|Data corruption|doesn't match checksum|premature|unexpected end of file")
 
 _print_lock = threading.Lock()
 
@@ -75,8 +87,9 @@ def say(message):
 
 
 def annotate(level, message):
+    # "%" starts an escape in workflow command data.
     with _print_lock:
-        sys.stdout.write("::%s::cache-sync: %s\n" % (level, message))
+        sys.stdout.write("::%s::cache-sync: %s\n" % (level, message.replace("%", "%25")))
         sys.stdout.flush()
 
 
@@ -260,6 +273,8 @@ class Aws:
         self.lock = threading.Lock()
         self.keys = None
         self.expires = 0.0
+        # Set by the uploader: True once a running aws command must be stopped.
+        self.cancelled = lambda: False
 
     def close(self):
         self.keys = None
@@ -280,17 +295,27 @@ class Aws:
         return child
 
     def _call(self, args, child_env, timeout=CLI_TIMEOUT):
+        if self.cancelled():
+            raise AwsError("stopped at the drain deadline")
         try:
-            done = subprocess.run(["aws"] + args, env=child_env, cwd=self.home,
-                                  stdin=subprocess.DEVNULL, capture_output=True,
-                                  timeout=timeout, check=False)
-        except subprocess.TimeoutExpired:
-            raise AwsError("the aws command timed out") from None
+            proc = subprocess.Popen(["aws"] + args, env=child_env, cwd=self.home,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE)
         except OSError:
             raise AwsError("the aws command could not be run") from None
-        if done.returncode != 0:
-            raise AwsError(done.stderr.decode("utf-8", "replace"))
-        return done.stdout.decode("utf-8", "replace")
+        deadline = time.time() + timeout
+        with proc:
+            while True:
+                try:
+                    out, err = proc.communicate(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    if self.cancelled() or time.time() > deadline:
+                        proc.kill()
+                        raise AwsError("the aws command was stopped: out of time") from None
+        if proc.returncode != 0:
+            raise AwsError(err.decode("utf-8", "replace"))
+        return out.decode("utf-8", "replace")
 
     def _oidc_token(self):
         sep = "&" if "?" in self.token_url else "?"
@@ -401,14 +426,22 @@ def stage(dir_fd, name, target, cap):
         raise
     except OSError as e:
         raise Rejected("a symlink" if e.errno == errno.ELOOP else "cannot be opened") from None
-    with os.fdopen(fd, "rb") as source:
-        info = os.fstat(source.fileno())
+    # fstat before fdopen, which fails on a directory with an OSError.
+    try:
+        info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise Rejected("not a regular file")
         if info.st_nlink > 1:
             raise Rejected("has more than one hard link")
         if info.st_size > cap:
             raise Rejected("larger than the size cap")
+        if info.st_size + STAGING_RESERVE > shutil.disk_usage(os.path.dirname(target)).free:
+            raise OSError(errno.ENOSPC, "not enough free space to stage the file")
+        source = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with source:
         out_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         total = 0
         try:
@@ -418,8 +451,8 @@ def stage(dir_fd, name, target, cap):
                     if not block:
                         break
                     total += len(block)
-                    if total > cap:
-                        raise Rejected("grew past the size cap")
+                    if total > info.st_size:
+                        raise Rejected("grew while being read")
                     out.write(block)
         except BaseException:
             discard(target)
@@ -479,7 +512,11 @@ class Uploader:
             if label in self.rejected:
                 return
             self.rejected.add(label)
-        annotate("warning", "rejected %s: %s" % (shown(label), reason))
+            count = len(self.rejected)
+        if count <= MAX_LISTED_REJECTIONS:
+            annotate("warning", "rejected %s: %s" % (shown(label), reason))
+        elif count == MAX_LISTED_REJECTIONS + 1:
+            annotate("warning", "further rejected files are counted, not listed")
 
     def scan(self):
         """[(root parts, prefix, sub-directories, name)] of candidate files."""
@@ -608,9 +645,8 @@ class Uploader:
                 left += sum(1 for ok in pool.map(one, batch) if not ok)
         return left
 
-    def drain(self, timeout):
+    def drain(self, deadline):
         """Upload until nothing is left, or three passes in a row make no progress."""
-        deadline = time.time() + timeout
         stuck = 0
         while True:
             before = self.uploaded
@@ -631,6 +667,26 @@ class Uploader:
         shutil.rmtree(self.staging, ignore_errors=True)
 
 
+def stop_deadline(stop):
+    """When the drain must be over: set by the stop file, else never."""
+    try:
+        with open(stop, encoding="ascii") as f:
+            return os.fstat(f.fileno()).st_mtime + int(f.read())
+    except (OSError, ValueError):
+        return float("inf")
+
+
+def kill_loop():
+    """Kill the loop and its aws children, which hold write credentials."""
+    pid = read_state("loop.pid")
+    # The loop leads its own process group (start_new_session).
+    if re.fullmatch(r"[0-9]+", pid) and int(pid) > 1:
+        try:
+            os.killpg(int(pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def cmd_push_loop():
     require_cache_write()
     state = state_dir()
@@ -643,6 +699,8 @@ def cmd_push_loop():
     stop = os.path.join(state, "stop")
     aws = Aws()
     uploader = None
+    # Also bounds an upload that was already running when drain asked to stop.
+    aws.cancelled = lambda: time.time() > stop_deadline(stop)
     try:
         uploader = Uploader(aws)
         aws.credentials()
@@ -656,12 +714,8 @@ def cmd_push_loop():
             while waited < interval and not os.path.exists(stop):
                 time.sleep(0.2)
                 waited += 0.2
-        try:
-            timeout = int(read_state("stop"))
-        except ValueError:
-            timeout = 1800
         say("draining the outbox")
-        result = uploader.drain(timeout)
+        result = uploader.drain(stop_deadline(stop))
         write_state("result", json.dumps(result))
     finally:
         if uploader:
@@ -698,21 +752,31 @@ def cmd_push_start():
         if child.poll() is not None:
             break
         time.sleep(0.2)
-    if child.poll() is None:
-        child.kill()
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.wait()
     show_log(log_path)
     raise Fatal("the upload loop did not start")
 
 
 def show_log(path):
+    """The end of the loop's log. Only its own warnings become annotations."""
     try:
         with open(path, "rb") as f:
-            lines = f.read().decode("utf-8", "replace").splitlines()
+            start = max(0, os.fstat(f.fileno()).st_size - LOG_TAIL)
+            f.seek(start)
+            lines = f.read(LOG_TAIL).decode("utf-8", "replace").split("\n")
     except FileNotFoundError:
         return
-    # The loop wrote every line through say() and annotate().
-    for line in lines[-200:]:
-        sys.stdout.write("  | " + line + "\n")
+    if start:
+        lines = lines[1:]  # probably cut in the middle
+    # The loop wrote every line through say() and annotate(), and no container
+    # text can contain a newline, so a line starting like this is annotate()'s.
+    for line in [x for x in lines if x][-200:]:
+        own = line.startswith("::warning::cache-sync: ")
+        sys.stdout.write(("" if own else "  | ") + line + "\n")
     sys.stdout.flush()
 
 
@@ -729,13 +793,22 @@ def loop_is_running():
 
 def cmd_drain():
     require_cache_write()
+    try:
+        return finish_loop()
+    except BaseException:
+        # No process with write credentials may outlive a failed drain.
+        kill_loop()
+        raise
+
+
+def finish_loop():
     write_state("drain", "failed")
     if not read_state("ready"):
         raise Fatal("the upload loop was never started")
     timeout = env_int("CACHE_DRAIN_TIMEOUT", 1800, 1, 14400)
     died = not loop_is_running() and not read_state("result")
     write_state("stop", str(timeout))
-    deadline = time.time() + timeout + 60
+    deadline = time.time() + timeout + DRAIN_GRACE
     while loop_is_running() and time.time() < deadline:
         time.sleep(0.2)
     show_log(os.path.join(state_dir(), "push.log"))
@@ -744,11 +817,14 @@ def cmd_drain():
     text = read_state("result")
     if died or not text:
         # Save what can be saved, and still fail.
+        kill_loop()  # aws children that the loop left behind
         aws = Aws()
         uploader = None
+        limit = time.time() + timeout
+        aws.cancelled = lambda: time.time() > limit
         try:
             uploader = Uploader(aws)
-            uploader.drain(timeout)
+            uploader.drain(limit)
         finally:
             if uploader:
                 uploader.close()
@@ -809,41 +885,73 @@ def cmd_pull():
 
 # ---- Hash equivalence database ----------------------------------------------
 
-def check_database(path, budget=900):
-    """True when SQLite finds the database sound and it has at least one table."""
-    deadline = time.time() + budget
+def sqlite_says_damaged(message):
+    return ("database disk image is malformed" in message
+            or message.startswith("malformed database schema")
+            or "file is not a database" in message)
+
+
+def check_database(path):
+    """"ok", "corrupt" (the content is damaged) or "error" (could not tell).
+
+    Only "corrupt" lets a later save replace the stored database, so anything
+    that could be this host's fault must be "error".
+    """
+    deadline = time.time() + INTEGRITY_BUDGET
     try:
         db = sqlite3.connect(path)
         try:
-            db.set_progress_handler(lambda: time.time() > deadline, 100000)
+            db.set_progress_handler(lambda: time.time() > deadline, PROGRESS_STEPS)
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA cell_size_check=ON")
-            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                return False
-            return db.execute(
-                "SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0] > 0
+            rows = [str(r[0]) for r in db.execute("PRAGMA integrity_check").fetchall()]
+            if rows != ["ok"]:
+                # integrity_check can report a failed read as a finding.
+                codes = re.findall(r"error code[ =]([0-9]+)", " ".join(rows))
+                if not rows or any(int(c) & 0xff not in (11, 26) for c in codes):
+                    return "error"
+                return "corrupt"
+            tables = db.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+            return "ok" if tables > 0 else "corrupt"
         finally:
             db.close()
-    except (sqlite3.Error, ValueError):
-        return False
+    except sqlite3.DatabaseError as e:
+        return "corrupt" if sqlite_says_damaged(str(e)) else "error"
+    except (sqlite3.Error, ValueError, OSError, MemoryError):
+        return "error"
 
 
 def decompress(source, target):
-    """zstd -d with an output cap. False when the input is bad or too large."""
+    """zstd -d with an output cap. Returns "ok", "corrupt" or "error"."""
     total = 0
-    with subprocess.Popen(["zstd", "-dcq", "--", source], env=tool_env(),
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-        with open(target, "xb") as out:
-            while True:
-                block = proc.stdout.read(1024 * 1024)
-                if not block:
-                    break
-                total += len(block)
-                if total > MAX_DB:
+    try:
+        with open(target + ".err", "w+b") as errors:
+            with subprocess.Popen(["zstd", "-dcq", "--", source], env=tool_env(),
+                                  stdout=subprocess.PIPE, stderr=errors) as proc:
+                try:
+                    with open(target, "xb") as out:
+                        while True:
+                            block = proc.stdout.read(1024 * 1024)
+                            if not block:
+                                break
+                            total += len(block)
+                            if total > MAX_DB:
+                                proc.kill()
+                                return "error"
+                            out.write(block)
+                except BaseException:
                     proc.kill()
-                    return False
-                out.write(block)
-    return proc.returncode == 0
+                    raise
+            errors.seek(0)
+            message = errors.read(4096).decode("utf-8", "replace")
+    except OSError:
+        return "error"
+    if proc.returncode == 0:
+        return "ok"
+    if proc.returncode == 1 and ZSTD_BAD_DATA.search(message):
+        return "corrupt"
+    return "error"
 
 
 def db_location():
@@ -886,9 +994,16 @@ def cmd_restore():
                              "the hash database: %s" % e)
                 return 0
             plain = os.path.join(work, "db.sqlite")
-            if not decompress(packed, plain) or not check_database(plain):
+            verdict = decompress(packed, plain)
+            if verdict == "ok":
+                verdict = check_database(plain)
+            if verdict == "corrupt":
                 write_state("restore", "corrupt")
                 annotate("warning", "the saved hash database is damaged; a new one will be started")
+                return 0
+            if verdict != "ok":
+                annotate("warning", "the saved hash database could not be checked, so this "
+                         "job will not save the hash database")
                 return 0
             out = os.open(base, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                           0o644, dir_fd=fd)
@@ -968,7 +1083,10 @@ def cmd_save(build_exit):
                 source.close()
         except sqlite3.Error:
             return skip("the database cannot be backed up", 1)
-        if not check_database(backup):
+        # A larger one could not be restored again.
+        if os.path.getsize(backup) > MAX_DB:
+            return skip("the database is larger than the size cap", 1)
+        if check_database(backup) != "ok":
             return skip("the database fails the integrity check", 1)
         packed = os.path.join(work, "db.sqlite.zst")
         subprocess.run(["zstd", "-q", "-o", packed, "--", backup], env=tool_env(),
@@ -980,6 +1098,8 @@ def cmd_save(build_exit):
         return 0
     except Rejected as e:
         return skip(str(e), 1)
+    except OSError as e:
+        return skip("a file operation failed (%s)" % errno.errorcode.get(e.errno, "?"), 1)
     finally:
         if aws:
             aws.close()
