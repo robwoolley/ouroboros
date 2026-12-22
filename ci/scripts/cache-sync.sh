@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# cache-sync.sh - move the S3 cache on the runner HOST (T4.4, D19, D27).
+# Never run it inside the build container, and never from a copy under WORKDIR.
+#
+# Usage:
+#   cache-sync.sh pull                      copy sstate and downloads in
+#   cache-sync.sh push-start                start the upload loop in the background
+#   cache-sync.sh drain                     upload what is left and stop the loop
+#   cache-sync.sh hashserv-restore
+#   cache-sync.sh hashserv-save <build exit code>
+#   cache-sync.sh collect-logs <dest dir> <file under WORKDIR>...
+#   cache-sync.sh push-loop                 the loop itself, in the foreground
+#
+# Environment (see T4.4 "Interface"):
+#   all            WORKDIR, RUNNER_TEMP
+#   AWS commands   CI_BUCKET, CI_REGION, YOCTO_RELEASE, AWS_ROLE_READ or
+#                  AWS_ROLE_WRITE (write when CACHE_WRITE=1),
+#                  ACTIONS_ID_TOKEN_REQUEST_URL and _TOKEN (id-token: write)
+#   pull           CI_MIRROR_DIR
+#   push, drain    CI_OUTBOX_DIR, CACHE_WRITE=1
+#   hashserv-*     CI_HASHSERV_DB (save also needs CACHE_WRITE=1)
+#   optional       CACHE_SESSION_SECONDS (900-3600), CACHE_PUSH_INTERVAL,
+#                  CACHE_DRAIN_TIMEOUT, CACHE_PARALLEL, CI_KAS_CONFIG
+#
+# Exit codes (spec 3.5): 0 success, 1 failure, 2 configuration or setup error.
+#
+# The work is in cache-sync.py, because the files it reads are written by
+# untrusted build code and bash cannot open them safely.
+
+set -euo pipefail
+export LC_ALL=C
+
+die() { echo "::error::cache-sync.sh: $*" >&2; exit 2; }
+
+case "${1:-}" in
+    push-start|push-loop|drain|hashserv-save)
+        [[ "${CACHE_WRITE:-}" == 1 ]] || die "refusing to write to the cache: CACHE_WRITE is not 1" ;;
+    pull|hashserv-restore|collect-logs) ;;
+    *) die "usage: cache-sync.sh pull|push-start|push-loop|drain|hashserv-restore|hashserv-save <exit>|collect-logs <dest> <file>..." ;;
+esac
+if [[ "$1" != collect-logs ]]; then
+    [[ "${YOCTO_RELEASE:-}" =~ ^[a-z]+(-[a-z]+)*$ ]] ||
+        die "YOCTO_RELEASE must be lower-case letters and hyphens"
+fi
+command -v python3 >/dev/null || die "python3 not found"
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+exec python3 -I -B "$here/cache-sync.py" "$@"
