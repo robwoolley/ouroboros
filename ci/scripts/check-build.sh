@@ -108,6 +108,21 @@ for name in "${deny[@]}"; do
 done
 check "crops-run.sh passes names only, never values" not_in stub-value
 
+# CROPS_NAME names the container and is not passed into it.
+crops_named() { # crops_named <name>
+    env -i PATH="$tmp/bin:$PATH" CROPS_IMAGE=stub@sha256:0 WORKDIR="$work" CROPS_NAME="$1" \
+        "$scripts/crops-run.sh" true > "$tmp/docker.args" 2>&1
+}
+check "crops-run.sh accepts CROPS_NAME" crops_named ouroboros-build-1-1
+check "crops-run.sh names the container" grep -q -x -e ouroboros-build-1-1 "$tmp/docker.args"
+check "crops-run.sh uses --name" grep -q -x -e --name "$tmp/docker.args"
+check "crops-run.sh does not pass CROPS_NAME" absent CROPS_NAME
+for bad in other-name 'ouroboros-a b' 'ouroboros-'; do
+    rc=0
+    crops_named "$bad" || rc=$?
+    check "crops-run.sh refuses the name '$bad'" test "$rc" = 2
+done
+
 # ---- build.yml agrees with the scripts ----------------------------------------
 yml="$repo/.github/workflows/build.yml"
 value() { sed -n "s/^      $1: //p" "$yml"; }
@@ -117,6 +132,103 @@ check "the mirror is under WORKDIR" test "$(value CI_MIRROR_DIR)" = "$(value WOR
 check "the outbox is under WORKDIR" test "$(value CI_OUTBOX_DIR)" = "$(value WORKDIR)/ci-outbox"
 no_static_credentials() { ! grep -q 'uses:.*configure-aws-credentials' "$yml"; }
 check "no configure-aws-credentials in build.yml" no_static_credentials
+
+# ---- build.yml's own run: blocks ----------------------------------------------
+# step <name>: print that step's run: block.
+step() {
+    awk -v want="      - name: $1" '
+        $0 == want { found = 1; next }
+        found && /^      - name:/ { exit }
+        found && /^        run: \|$/ { body = 1; next }
+        body && ($0 == "" || /^          /) { print substr($0, 11) }
+    ' "$yml"
+}
+printf '#!/bin/sh\n' > "$tmp/bin/df"
+cp "$tmp/bin/df" "$tmp/bin/nproc"
+cp "$tmp/bin/df" "$tmp/bin/free"
+chmod +x "$tmp/bin/df" "$tmp/bin/nproc" "$tmp/bin/free"
+step "Check configuration and inputs" > "$tmp/check.sh"
+check "the host check step was found" test -s "$tmp/check.sh"
+# hostcheck <expected exit> <VAR=value...>
+hostcheck() {
+    local want="$1" rc=0
+    shift
+    env -i PATH="$tmp/bin:$PATH" GITHUB_REF=refs/heads/main TARGET=zlib-native CACHE_WRITE=1 \
+        USE_CDN=1 CACHE_SESSION_SECONDS=3600 CROPS_IMAGE=stub@sha256:0 CI_REGION=r \
+        KAS_WORK_DIR=/w KAS_MACHINE=qemux86-64 "$@" \
+        bash --noprofile --norc -eo pipefail "$tmp/check.sh" > /dev/null 2>&1 || rc=$?
+    [[ "$rc" == "$want" ]]
+}
+check "the host check passes the defaults" hostcheck 0
+for bad in KAS_DISTRO=x KAS_TARGET=x KAS_MACHINE=other META_ROS_URL=x META_ROS_REF=x \
+    GITHUB_REF=refs/heads/x; do
+    check "the host check rejects $bad" hostcheck 2 "$bad"
+done
+check "a reading run may set other KAS_ names" hostcheck 0 CACHE_WRITE=0 KAS_DISTRO=x
+
+mkdir -p "$tmp/ws/ouroboros/ci/scripts"
+cat > "$tmp/ws/ouroboros/ci/scripts/crops-run.sh" <<'STUB'
+#!/bin/sh
+env > "$STUB_ENV"
+printf 'unterminated output'
+exit "${STUB_RC:-0}"
+STUB
+chmod +x "$tmp/ws/ouroboros/ci/scripts/crops-run.sh"
+step "Build" > "$tmp/build-step.sh"
+build_step() { # build_step <container exit> <expected step exit>
+    local rc=0
+    : > "$tmp/output"
+    env -i PATH="$tmp/bin:$PATH" GITHUB_WORKSPACE="$tmp/ws" GITHUB_OUTPUT="$tmp/output" \
+        STUB_ENV="$tmp/container.env" STUB_RC="$1" \
+        bash --noprofile --norc -eo pipefail "$tmp/build-step.sh" > "$tmp/out" 2>&1 || rc=$?
+    token="$(sed -n 's/^::stop-commands:://p' "$tmp/out")"
+    [[ "$rc" == "$2" ]] && grep -q -x "rc=$1" "$tmp/output"
+}
+resumed_once() { [[ -n "$token" && "$(grep -c -x -F "::$token::" "$tmp/out")" == 1 ]]; }
+token_private() { [[ -n "$token" ]] && ! grep -q -F "$token" "$tmp/container.env" "$tmp/output"; }
+for codes in "0 0" "1 1" "125 2" "137 137"; do
+    read -r container_rc step_rc <<<"$codes"
+    check "build step: container exit $container_rc gives $step_rc" build_step "$container_rc" "$step_rc"
+    check "workflow commands resume once after exit $container_rc" resumed_once
+    check "the stop token stays out of the container after exit $container_rc" token_private
+done
+
+cat > "$tmp/bin/docker" <<'STUB'
+#!/bin/sh
+echo "$*" >> "$STUB_LOG"
+case "$1" in
+    ps) [ -e "$STUB_LOG.running" ] && echo abc123 ;;
+    stop) [ -n "${STUB_STUCK:-}" ] || rm -f -- "${STUB_LOG:?}.running" ;;
+esac
+exit 0
+STUB
+step "Stop the build container" > "$tmp/stop.sh"
+stop_step() { # stop_step <expected exit> <running: 0|1> <VAR=value...>
+    local want="$1" rc=0
+    rm -f -- "${tmp:?}/docker.log" "${tmp:?}/docker.log.running"
+    [[ "$2" == 0 ]] || touch "$tmp/docker.log.running"
+    shift 2
+    env -i PATH="$tmp/bin:$PATH" STUB_LOG="$tmp/docker.log" CROPS_NAME=ouroboros-build-1-1 "$@" \
+        bash --noprofile --norc -eo pipefail "$tmp/stop.sh" > /dev/null 2>&1 || rc=$?
+    [[ "$rc" == "$want" ]]
+}
+docker_stopped() { grep -q '^stop --time 30 ouroboros-build-1-1$' "$tmp/docker.log"; }
+docker_left_alone() { ! grep -q '^stop' "$tmp/docker.log"; }
+check "stop step with nothing running" stop_step 0 0
+check "nothing is stopped then" docker_left_alone
+check "stop step with the build still running" stop_step 0 1
+check "that container, by name, is stopped" docker_stopped
+check "only that name is looked for" grep -q -x -F 'ps --quiet --filter name=^ouroboros-build-1-1$' "$tmp/docker.log"
+check "stop step fails if it stays up" stop_step 1 1 STUB_STUCK=1
+line_of() { grep -n -x -F -e "      - name: $1" "$yml" | cut -d: -f1; }
+check "the container is stopped before the drain" \
+    test "$(line_of "Stop the build container")" -lt "$(line_of "Upload what is left")"
+
+# 3: concurrency is on the job, and only main shares the release's queue.
+no_workflow_concurrency() { ! grep -q '^concurrency:' "$yml"; }
+check "no workflow-level concurrency" no_workflow_concurrency
+check "only main joins cache-wrynose" grep -q -F \
+    "group: \${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || format('cache-skipped-{0}', github.run_id) }}" "$yml"
 
 # ---- check-workflows.sh rules for build.yml -----------------------------------
 cases=0
@@ -136,6 +248,8 @@ check "another file may not" guard 1 other.yml "$dispatch" ouroboros-spot
 check "no push trigger" guard 1 build.yml "$dispatch"$'\n  push:' ouroboros-spot
 check "no pull_request trigger" guard 1 build.yml "$dispatch"$'\n  pull_request:' ouroboros-spot
 check "no inline trigger list" guard 1 build.yml 'on: [workflow_dispatch, push]' ouroboros-spot
+check "no column-0 trigger list" guard 1 build.yml $'on:\n- workflow_dispatch\n- push' ouroboros-spot
+check "nor after the dispatch block" guard 1 build.yml "$dispatch"$'\n- push' ouroboros-spot
 check "no four-space triggers" guard 1 build.yml $'on:\n    workflow_dispatch:\n    push:' ouroboros-spot
 # shellcheck disable=SC2016  # literal workflow expression
 check "no expression in runs-on" guard 1 build.yml "$dispatch" '${{ inputs.target }}'

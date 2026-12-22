@@ -188,7 +188,14 @@ check_labels() {
       in_on = 1; next
     }
     mode == "dispatch-only" && in_on {
-      if (ind == 0) { in_on = 0 }
+      if (ind == 0) {
+        # Only the next top-level key ends the block: YAML also allows a list
+        # of triggers ("- push") at column 0 under on:.
+        if (line !~ /^[A-Za-z_][A-Za-z0-9_-]*:/)
+          err(FNR, base " may only be triggered by workflow_dispatch (D26)")
+        else
+          in_on = 0
+      }
       else {
         # The first child sets the indentation: anything but two would let
         # other triggers through unseen.

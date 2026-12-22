@@ -7,7 +7,7 @@
 # extra mounts, ...). It takes the single `docker run` statement from the
 # non-comment lines of FILE (default ci/scripts/crops-run.sh), joins backslash
 # continuations, splits it into words and requires, exactly:
-#   before the image:  --rm, the -t array expansion, --volume "$WORKDIR:$WORKDIR",
+#   before the image:  --rm, the -t and --name array expansions, --volume "$WORKDIR:$WORKDIR",
 #                      --workdir "$WORKDIR", the -e array expansion
 #   the image:         "$CROPS_IMAGE"
 #   after the image:   --workdir="$WORKDIR" and "$@"
@@ -53,6 +53,8 @@ else
   # shellcheck disable=SC2016
   expect_env='${env_args[@]+"${env_args[@]}"}'
   # shellcheck disable=SC2016
+  expect_name='${name_args[@]+"${name_args[@]}"}'
+  # shellcheck disable=SC2016
   vol='"$WORKDIR:$WORKDIR"'
   # shellcheck disable=SC2016
   wd='"$WORKDIR"'
@@ -76,7 +78,7 @@ else
     if ((seen_img == 0)); then
       case "$w" in
         --rm) ;;
-        "$expect_tty" | "$expect_env") ;;
+        "$expect_tty" | "$expect_env" | "$expect_name") ;;
         --volume)
           i=$((i + 1))
           [[ "${words[i]:-}" == "$vol" ]] || fail "--volume must be followed by $vol (got '${words[i]:-}')"
@@ -140,12 +142,15 @@ fi
 if awk '{ n = gsub(/\047/, "&"); if (n % 2) exit 1 }' <<<"$code"; then :; else
   fail "a line has an unbalanced single quote (multi-line string could hide code)"
 fi
+# shellcheck disable=SC2016  # literal script text
 expected_mentions='tty_args=()
-[ -t 1 ] && tty_args=(-t)'
+[ -t 1 ] && tty_args=(-t)
+name_args=()
+[ -n "${CROPS_NAME:-}" ] && name_args=(--name "$CROPS_NAME")'
 # The env block mentions env_args itself; remove it before comparing.
-mentions="$(grep -E 'tty_args|env_args' <<<"${rest//"$env_block"/}" || true)"
+mentions="$(grep -E 'tty_args|env_args|name_args' <<<"${rest//"$env_block"/}" || true)"
 [[ "$mentions" == "$expected_mentions" ]] ||
-  fail "tty_args/env_args may only be set by 'tty_args=()', '[ -t 1 ] && tty_args=(-t)' and the allow-list block; found: $mentions"
+  fail "tty_args, name_args and env_args may only be set by their fixed lines and the allow-list block; found: $mentions"
 # Outside the docker run statement and the allow-list loop (which needs read):
 outside="${rest//"$env_block"/}"
 outside="${outside//"$pin_block"/}"
