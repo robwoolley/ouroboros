@@ -95,9 +95,9 @@ happens (idle Lambda, idle queue, no instance running).
 | `spot-scale-up-errors`, `ondemand-scale-up-errors` | `AWS/Lambda` `Errors`, scale-up function | 1 or more in 5 minutes | Any error means a queued job may get no instance |
 | `spot-queue-age`, `ondemand-queue-age` | `AWS/SQS` `ApproximateAgeOfOldestMessage`, build queue | above 300 s for 3 minutes (`queue_age_alarm_seconds`) | Messages are read within seconds (5 s delay); the visibility timeout is 30 s, so 300 s means many failed receives |
 | `spot-dead-letter-queue`, `ondemand-dead-letter-queue` | `AWS/SQS` `ApproximateNumberOfMessagesVisible`, DLQ | above 0 | A job request failed 3 receives |
-| `spot-over-cap`, `ondemand-over-cap` | `AWS/Usage` `ResourceCount` (vCPU, class `Standard/Spot` or `Standard/OnDemand`) | above 32 vCPUs (2 instances) or 16 (1) in 15 minutes | Caps (D25) at 16 vCPUs each |
-| `spot-running-too-long`, `ondemand-running-too-long` | same, `Minimum` per hour | 10 consecutive hours with a running instance | The AMI watchdog ends instances at 9 hours (540 minutes) |
-| `launches-per-day` | `AWS/Events` `TriggeredRules` of an EC2 "running" rule | more than 40 instance starts in a day (`daily_launches_alarm`) | See below |
+| `spot-over-cap`, `ondemand-over-cap` | `AWS/Usage` `ResourceCount` (vCPU, class `Standard/Spot` or `Standard/OnDemand`; the on-demand class name is **unverified** until an on-demand runner has run) | above 32 vCPUs (2 instances) or 16 (1) in 15 minutes | Caps (D25) at 16 vCPUs each |
+| `spot-running-too-long`, `ondemand-running-too-long` | same, `Minimum` per hour | 12 consecutive hourly buckets with a running instance (about 11 hours) | The AMI watchdog ends instances at 9 hours (540 minutes); the extra margin keeps a seed build near its 480-minute timeout, or a watchdog stop, from tripping it |
+| `launches-per-day` | `AWS/Events` `TriggeredRules` of an EC2 "running" rule (**unverified**: that a rule with no target publishes it; see the T3.6 task file) | more than 40 instance starts in a day (`daily_launches_alarm`) | See below |
 
 Eleven alarms: the first ten are free, the eleventh is $0.10 a month; the
 dashboard is within the free three; SNS e-mail, the two EventBridge rules and
@@ -123,7 +123,7 @@ What EC2 and the module do not provide, and what was done instead:
   minutes, so a short job can leave no point. The over-cap and running-too-long
   alarms therefore catch sustained states, not brief ones.
 - **No running-hours total.** The D26 "running-hours" bound is approximated by
-  the launch count per day and the ten-hour check. Cheapest honest ways to get
+  the launch count per day and the 11-hour check. Cheapest honest ways to get
   the real figure, not built because they are custom code or another account-wide
   resource: (a) an AWS Budgets usage budget for EC2 running hours, daily, with
   e-mail (no code; billing data lags up to a day); (b) a small scheduled Lambda
@@ -138,7 +138,7 @@ What EC2 and the module do not provide, and what was done instead:
   is $2.40 a day, and one runner left up all day is $9.60 (Spot) or $19.40
   (on-demand), against a budget share of $3.33 a day; a flood of 40 launches
   that each run an hour is $16 (Spot). The launch count catches churn (retry
-  loops, a flood of short jobs); long-lived instances are caught by the ten-hour
+  loops, a flood of short jobs); long-lived instances are caught by the 11-hour
   alarm. Together they are an early signal ahead of the budget's 50% alert, not
   a hard bound on a malicious workflow.
 - **Job wait time** is not available: the queue message is deleted once
