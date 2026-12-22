@@ -41,7 +41,10 @@ first control is wrong. On `main` both depend on `CACHE_WRITE`, so
 ## Facts that shape the tasks
 
 - The cache is split by Yocto release (D28): M4 uses only `wrynose`, but the key
-  layout is in place for more combinations.
+  layout is in place for more combinations. Two things must be solved before a
+  second ROS distro or a third release: a pending build of one distro can be
+  cancelled by another in the same queue, and more than two release queues can
+  exceed the Spot cap of 2, where extra jobs are dropped.
 
 - The CI roles' sessions last one hour and a seed may run eight. The upload loop
   must renew its credentials through OIDC (T4.4).
