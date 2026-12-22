@@ -1,0 +1,39 @@
+# CI cache reads (M4, D27). Add after the main config on the kas command line:
+#
+#   kas build ci/kas/lyrical-wrynose-qemux86-64.yml:ci/kas/mirrors.yml:ci/kas/mirror-cdn.yml
+#
+# bitbake only reads local directories here. The runner host copies the S3
+# cache into CI_MIRROR_DIR before the build (ci/scripts/cache-sync.sh), so the
+# build needs no AWS access. Read order:
+#   sstate:    SSTATE_DIR, the Yocto CDN (mirror-cdn.yml), CI_MIRROR_DIR/sstate
+#   downloads: DL_DIR, CI_MIRROR_DIR/downloads, then upstream
+#
+# A missing or empty CI_MIRROR_DIR is harmless: the fetch from the mirror
+# fails and bitbake carries on. None of these settings change task signatures.
+
+header:
+  version: 14
+
+# kas passes a variable to bitbake only if it is declared here. A value set in
+# the environment replaces the default. bitbake expands ${TOPDIR}, which is
+# KAS_WORK_DIR/build, so the default is also under WORKDIR.
+env:
+  CI_MIRROR_DIR: "${TOPDIR}/ci-mirror"
+
+local_conf_header:
+  ci-mirrors: |
+    # ":append" so that mirror-cdn.yml's ":prepend" lands in front of this
+    # entry whichever order the two fragments are given in.
+    SSTATE_MIRRORS:append = " file://.* file://${CI_MIRROR_DIR}/sstate/PATH "
+
+    # own-mirrors puts SOURCE_MIRROR_URL in front of PREMIRRORS.
+    SOURCE_MIRROR_URL = "file://${CI_MIRROR_DIR}/downloads"
+    INHERIT += "own-mirrors"
+
+    # Hash equivalence: a per-build server with Yocto's as upstream (D11).
+    # The first two are already the defaults in oe-core. The upstream address
+    # is the one in oe-core's core/yocto/sstate-mirror-cdn fragment; it needs
+    # python3 websockets 10 or later in the build container.
+    BB_SIGNATURE_HANDLER = "OEEquivHash"
+    BB_HASHSERVE = "auto"
+    BB_HASHSERVE_UPSTREAM = "wss://hashserv.yoctoproject.org/ws"

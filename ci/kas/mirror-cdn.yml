@@ -1,0 +1,15 @@
+# The Yocto Project's public sstate CDN, searched before any other sstate
+# mirror. A fragment of its own so that build.yml can leave it out (USE_CDN=0).
+# Use it together with mirrors.yml, which also sets the hash-equivalence
+# upstream that matches this CDN.
+#
+# The entry is the one in oe-core's core/yocto/sstate-mirror-cdn fragment
+# (meta/conf/fragments/yocto/sstate-mirror-cdn.conf), but with https:// where
+# oe-core has http://, because sstate is not signed here.
+
+header:
+  version: 14
+
+local_conf_header:
+  ci-mirror-cdn: |
+    SSTATE_MIRRORS:prepend = "file://.* https://sstate.yoctoproject.org/all/PATH;downloadfilename=PATH "
