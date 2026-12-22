@@ -47,7 +47,17 @@
        {"id": "T4.5", "title": "Build workflow skeleton", "status": "done"},
        {"id": "T4.6", "title": "Verify M4", "status": "done"}
      ]},
-    {"id": "M5", "title": "ros-image-core cold seed and warm rebuild", "status": "todo", "tasks": []},
+    {"id": "M5", "title": "ros-image-core cold seed and warm rebuild", "status": "todo",
+     "tasks": [
+       {"id": "T5.1", "title": "Lock every layer", "status": "todo"},
+       {"id": "T5.2", "title": "Seed workflow and full fetch", "status": "todo"},
+       {"id": "T5.3", "title": "Build accounting in the job summary", "status": "todo"},
+       {"id": "T5.4", "title": "Minimal manifest", "status": "todo"},
+       {"id": "T5.5", "title": "Downloads-mirror test mode", "status": "todo"},
+       {"id": "T5.6", "title": "Cold seed", "status": "todo"},
+       {"id": "T5.7", "title": "Warm rebuild", "status": "todo"},
+       {"id": "T5.8", "title": "Verify M5", "status": "todo"}
+     ]},
     {"id": "M6", "title": "Spot resilience", "status": "todo", "tasks": []},
     {"id": "M7", "title": "Cache ops", "status": "todo", "tasks": []},
     {"id": "M8", "title": "Expand", "status": "todo", "tasks": []}
