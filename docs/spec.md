@@ -230,7 +230,7 @@ repository.
 | `sstate/<release>/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
 | `downloads/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
 | `manifests/<release>/<distro>/<branch>/<run-id>.txt.zst` | every successful main or seed job | pruner |
-| `logs/<run-id>/` | from M7 (D32): jobs that write the cache | people, pruner report |
+| `logs/<run-id>/` | every job, from M7 (D32) | people, pruner report |
 | `hashserv/<release>/db.sqlite.zst` | main and seed jobs (phase 1) | all jobs |
 | `hashserv/<release>/backup/<date>.sqlite.zst` | hashserv host, daily (later) | restore only |
 

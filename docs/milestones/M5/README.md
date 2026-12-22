@@ -38,9 +38,9 @@ and T5.7; T5.8 last. Writing T5.1 to T5.5 costs nothing beyond pull-request
 checks. Each paid run needs Rob's OK. Before the seed:
 
 1. Short Spot runs to check T5.3, T5.4 and T5.5 after they merge.
-2. A short on-demand run: that pool has never been used (M3).
-3. A cheap renewal test over more than an hour, so that a failure does not
-   first show in the seed.
+2. A short on-demand run: that pool has never been used (M3; method in T5.2).
+3. A renewal test over more than an hour, so that a failure does not first show
+   in the seed (T5.2).
 
 Not in M5: Spot interruption handling and automatic retry (M6); pruning (M7);
 a build matrix, so jobs beyond the runner cap being dropped does not yet bite;
@@ -51,7 +51,7 @@ seed. CloudWatch build metrics and `logs/<run-id>/` in S3 move to M7
 Cost, a guess until measured: a cold seed of 2 to 6 hours on on-demand is a few
 dollars, with a ceiling of about $9 an attempt at the watchdog limit; warm
 builds on Spot are under a dollar each. The budget is $100 a month; it showed
-$2.43 spent at the last reading during M4.
+$2.43 spent when the M4 verifier read AWS Budgets.
 
 ## Decisions
 
@@ -66,8 +66,8 @@ holds the M4 test objects. Deleting them needs Rob's OK at that point.
 | --- | --- | --- | --- |
 | T5.1 Lock every layer | container-build | todo | [T5.1](T5.1-lock-layers.md) |
 | T5.2 Seed workflow and full fetch | workflows | todo | [T5.2](T5.2-seed-workflow.md) |
-| T5.3 Build accounting in the job summary | workflows | todo | [T5.3](T5.3-build-accounting.md) |
-| T5.4 Minimal manifest | cache-ops | todo | [T5.4](T5.4-manifest.md) |
+| T5.3 Build accounting in the job summary | workflows, container-build | todo | [T5.3](T5.3-build-accounting.md) |
+| T5.4 Minimal manifest | cache-ops, workflows | todo | [T5.4](T5.4-manifest.md) |
 | T5.5 Downloads-mirror test mode | container-build, workflows | todo | [T5.5](T5.5-downloads-mirror-mode.md) |
 | T5.6 Cold seed | orchestrator | todo | [T5.6](T5.6-cold-seed.md) |
 | T5.7 Warm rebuild | orchestrator | todo | [T5.7](T5.7-warm-rebuild.md) |
