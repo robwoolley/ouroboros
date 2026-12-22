@@ -1,0 +1,40 @@
+# CI cache writes (M4, D27). Add only for trusted builds (CACHE_WRITE=1), on the
+# kas command line after the main config, before or after the mirror fragments:
+#
+#   kas build ci/kas/lyrical-wrynose-qemux86-64.yml:ci/kas/mirrors.yml:ci/kas/cache-write.yml
+#
+# bitbake copies each finished sstate object, its .siginfo and each download
+# into CI_OUTBOX_DIR (mirror_updates.bbclass). The runner host uploads that
+# directory to S3 (ci/scripts/cache-sync.sh), so the build needs no AWS access.
+#
+# $CI_OUTBOX_DIR/sstate and $CI_OUTBOX_DIR/downloads must exist before kas runs,
+# or bitbake stops with a "mirror_updates:" error. Nothing here may change task
+# signatures: pull-request builds, which leave this file out, have to reuse what
+# builds with it wrote.
+
+header:
+  version: 14
+
+# kas passes a variable to bitbake only if it is declared here. A value set in
+# the environment replaces the default. bitbake expands ${TOPDIR}, which is
+# KAS_WORK_DIR/build, so the default is also under WORKDIR.
+env:
+  CI_OUTBOX_DIR: "${TOPDIR}/ci-outbox"
+
+# A repository entry with no url or path is the checkout that holds this file.
+# The layer is added here only, so other builds do not parse it.
+repos:
+  ouroboros:
+    layers:
+      ci/layers/meta-ros-ci:
+
+local_conf_header:
+  ci-cache-write: |
+    INHERIT += "mirror_updates"
+    UPDATE_SSTATE_MIRROR = "1"
+    SSTATE_MIRROR_URL = "file://${CI_OUTBOX_DIR}/sstate"
+    UPDATE_DOWNLOADS_MIRROR = "1"
+    DOWNLOADS_MIRROR_URL = "file://${CI_OUTBOX_DIR}/downloads"
+    # Without this, git and other SCM sources are clone directories, which the
+    # class does not copy.
+    BB_GENERATE_MIRROR_TARBALLS = "1"
