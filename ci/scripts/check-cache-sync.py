@@ -344,7 +344,8 @@ class Upload(Base):
         # The archive is held back: its .siginfo exists but cannot be uploaded.
         self.assertEqual(self.s3(), {})
         self.assertTrue(os.path.exists(self.out("sstate", "a.tar.zst")))
-        self.assertNotEqual(self.read(self.state("drain")).strip(), "ok")
+        # A rejected file also rules out saving the hash database.
+        self.assertEqual(self.read(self.state("drain")).strip(), "failed")
 
     def test_symlinked_parent(self):
         self.write(os.path.join(self.host, "dir", "obj"), SECRET)
@@ -456,6 +457,7 @@ class Upload(Base):
         self.assertEqual(list(self.s3()), ["downloads/good"])
         # No archive without its .siginfo.
         self.assertEqual(sorted(os.listdir(self.out("sstate"))), ["broken", "broken.siginfo"])
+        self.assertEqual(self.read(self.state("drain")).strip(), "incomplete")
 
     def test_loop_died_early(self):
         self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
@@ -529,6 +531,8 @@ class Limits(Base):
         self.assertFalse(self.alive(hung))
         self.assertFalse(self.alive(loop))
         self.assertTrue(os.path.exists(self.out("downloads", "slow")))
+        # The drain limit leaves the upload incomplete: the database is saved.
+        self.assertEqual(self.read(self.state("drain")).strip(), "incomplete")
 
     def test_a_stuck_loop_is_killed(self):
         self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
@@ -837,6 +841,28 @@ class Hashserv(Base):
         self.write(self.db(), "garbage " * 1000)
         self.run_sync("hashserv-save", "0", rc=1)
         self.assertEqual(self.s3(), {})
+
+    def test_incomplete_drain_still_saves(self):
+        self.run_sync("hashserv-restore")  # nothing saved yet
+        self.make_db(self.db())
+        self.control(fail_match="broken")
+        self.push(lambda: self.write(self.out("downloads", "broken")), rc=1)
+        out = self.run_sync("hashserv-save", "0")
+        self.assertIn("saving the hash database anyway", out)
+        self.assertIn(self.KEY, self.s3())
+
+    def test_rejected_file_blocks_the_save(self):
+        self.run_sync("hashserv-restore")
+        self.make_db(self.db())
+        self.control(fail_match="broken")
+
+        def fill():
+            self.write(self.out("downloads", "broken"))
+            os.symlink("/nonexistent", self.out("downloads", "link"))
+
+        self.push(fill, rc=1)
+        self.run_sync("hashserv-save", "0", rc=1)
+        self.assertNotIn(self.KEY, self.s3())
 
     def test_hostile_database_files(self):
         secret_db = os.path.join(self.host, "secret.db")
