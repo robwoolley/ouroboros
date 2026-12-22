@@ -18,13 +18,14 @@
 #      parent, so a key literally named env: under with: would hide one.
 #   e. no flow-style mapping that hides a `uses:` key, e.g. `- {uses: x@main}`
 #   f. self-hosted runner labels (ouroboros-spot, ouroboros-ondemand; D26): a
-#      file other than dry-run.yml and runner-check.yml (comments included) may
-#      not contain either label, and every runs-on: value in it must be a
+#      file other than dry-run.yml, runner-check.yml and build.yml (comments
+#      included) may not contain either label, and every runs-on: value in it must be a
 #      literal hosted label (ubuntu-*, ubuntu-latest, macos-*, windows-*: no
 #      expression, list or self-hosted). Line-based: a guard against
-#      accidents, not an access control (D26). In DIR/runner-check.yml the label may appear only as
-#      the whole value of runs-on:, and on: may hold workflow_dispatch and
-#      nothing else. In DIR/dry-run.yml runs-on: must be exactly
+#      accidents, not an access control (D26). In DIR/runner-check.yml and
+#      DIR/build.yml a label may appear only as the whole value of runs-on:,
+#      and on: may hold workflow_dispatch and nothing else (its children
+#      indented by two). In DIR/dry-run.yml runs-on: must be exactly
 #      `${{ inputs.runner || 'ubuntu-24.04' }}` (inputs is empty on push and
 #      pull_request, so those stay hosted), and every other line that names a
 #      label must be an entry of the `options:` list or mention `inputs.runner`.
@@ -151,8 +152,8 @@ check_labels() {
   local f="$1"
   local mode=other
   [[ "$f" == "$dir/dry-run.yml" ]] && mode=dry-run
-  [[ "$f" == "$dir/runner-check.yml" ]] && mode=runner-check
-  awk -v mode="$mode" -v label_re="$label_re" '
+  [[ "$f" == "$dir/runner-check.yml" || "$f" == "$dir/build.yml" ]] && mode=dispatch-only
+  awk -v mode="$mode" -v label_re="$label_re" -v base="${f##*/}" '
     function err(line, msg) {
       printf "::error file=%s,line=%d::%s\n", FILENAME, line, msg
       bad = 1
@@ -168,29 +169,33 @@ check_labels() {
     }
     mode == "other" {
       if (has_label)
-        err(FNR, "self-hosted runner label outside dry-run.yml and runner-check.yml (D26)")
+        err(FNR, "self-hosted runner label outside dry-run.yml, runner-check.yml and build.yml (D26)")
       if (!comment && line ~ /^ *(- )?runs-on:/) {
         v = line; sub(/^ *(- )?runs-on:[ ]*/, "", v); sub(/[ ]+#.*$/, "", v)
         gsub(/^["\047]|["\047]$/, "", v)
         if (v !~ /^(ubuntu-[0-9.]+|ubuntu-latest|macos-[a-z0-9.-]+|windows-[a-z0-9.-]+)$/)
-          err(FNR, "runs-on: must be a literal GitHub-hosted label (ubuntu-*, macos-*, windows-*); no expression, list, self-hosted or ouroboros- label outside dry-run.yml and runner-check.yml (D26)")
+          err(FNR, "runs-on: must be a literal GitHub-hosted label (ubuntu-*, macos-*, windows-*); no expression, list, self-hosted or ouroboros- label outside dry-run.yml, runner-check.yml and build.yml (D26)")
       }
       next
     }
     comment || blank { next }
 
-    # on: block of runner-check.yml
-    mode == "runner-check" && line ~ /^on:/ {
+    # on: block of runner-check.yml and build.yml
+    mode == "dispatch-only" && line ~ /^on:/ {
       seen_on = 1
       if (line !~ /^on:[ ]*(workflow_dispatch)?[ ]*(#.*)?$/)
-        err(FNR, "on: must be exactly workflow_dispatch in runner-check.yml (D26)")
+        err(FNR, "on: must be exactly workflow_dispatch in " base " (D26)")
       in_on = 1; next
     }
-    mode == "runner-check" && in_on {
+    mode == "dispatch-only" && in_on {
       if (ind == 0) { in_on = 0 }
       else {
-        if (ind == 2 && line !~ /^  workflow_dispatch:[ ]*(#.*)?$/)
-          err(FNR, "runner-check.yml may only be triggered by workflow_dispatch (D26)")
+        # The first child sets the indentation: anything but two would let
+        # other triggers through unseen.
+        if (ind < 2 || (!seen_child && ind != 2) ||
+            (ind == 2 && line !~ /^  workflow_dispatch:[ ]*(#.*)?$/))
+          err(FNR, base " may only be triggered by workflow_dispatch (D26)")
+        seen_child = 1
         next
       }
     }
@@ -198,8 +203,8 @@ check_labels() {
     line ~ /^ *(- )?runs-on:/ {
       v = line; sub(/^ *(- )?runs-on:[ ]*/, "", v); sub(/[ ]+#.*$/, "", v)
       n_runs_on++
-      if (mode == "runner-check" && v !~ ("^" label_re "$"))
-        err(FNR, "runs-on: in runner-check.yml must be exactly a single ouroboros-spot or ouroboros-ondemand label")
+      if (mode == "dispatch-only" && v !~ ("^" label_re "$"))
+        err(FNR, "runs-on: in " base " must be exactly a single ouroboros-spot or ouroboros-ondemand label")
       if (mode == "dry-run" && v != "${{ inputs.runner || \047ubuntu-24.04\047 }}")
         err(FNR, "runs-on: in dry-run.yml must be exactly ${{ inputs.runner || \047ubuntu-24.04\047 }}")
       next
@@ -217,13 +222,13 @@ check_labels() {
       next
     }
 
-    mode == "runner-check" && has_label && line !~ /^ *(- )?runs-on:/ {
-      err(FNR, "runner label used outside runs-on: in runner-check.yml (D26)")
+    mode == "dispatch-only" && has_label && line !~ /^ *(- )?runs-on:/ {
+      err(FNR, "runner label used outside runs-on: in " base " (D26)")
     }
 
     END {
-      if (mode == "runner-check" && !seen_on) err(1, "no on: block found in runner-check.yml")
-      if (mode != "other" && n_runs_on == 0) err(1, "no runs-on: found in " mode ".yml")
+      if (mode == "dispatch-only" && !seen_on) err(1, "no on: block found in " base)
+      if (mode != "other" && n_runs_on == 0) err(1, "no runs-on: found in " base)
       exit bad
     }
   ' "$f"

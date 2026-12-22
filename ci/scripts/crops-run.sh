@@ -13,8 +13,11 @@
 #
 # Optional environment, passed through to the container when set:
 #   KAS_* DL_DIR SSTATE_DIR BB_* TARGET META_ROS_URL META_ROS_REF
-#   SPOT_FORCE_AFTER SPOT_FLAG CI GITHUB_* RUNNER_* AWS_*
-#   (AWS_* is passed only for non-secret names such as AWS_REGION)
+#   SPOT_FORCE_AFTER SPOT_FLAG CI GITHUB_* RUNNER_*
+#   AWS_REGION AWS_DEFAULT_REGION
+#   CACHE_WRITE USE_CDN CI_MIRROR_DIR CI_OUTBOX_DIR
+# No other AWS_* name is passed: role ARNs (AWS_ROLE_*) embed the account ID.
+# CI_BUCKET is not on the list either.
 #
 # Secrets are never passed, even when the name matches the list above. Any
 # name that is ACTIONS_*, or contains TOKEN, SECRET, PASSWORD or CREDENTIAL,
@@ -59,7 +62,8 @@ while IFS= read -r -d '' entry; do
     esac
     case "$name" in
         KAS_*|DL_DIR|SSTATE_DIR|BB_*|TARGET|META_ROS_URL|META_ROS_REF|\
-        SPOT_FORCE_AFTER|SPOT_FLAG|CI|GITHUB_*|RUNNER_*|AWS_*)
+        SPOT_FORCE_AFTER|SPOT_FLAG|CI|GITHUB_*|RUNNER_*|AWS_REGION|AWS_DEFAULT_REGION|\
+        CACHE_WRITE|USE_CDN|CI_MIRROR_DIR|CI_OUTBOX_DIR)
             env_args+=(-e "$name") ;;
     esac
 done < <(env -0)

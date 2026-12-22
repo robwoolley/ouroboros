@@ -69,3 +69,6 @@ jobs:
 
       - name: cache-sync.sh offline tests (stub aws)
         run: python3 -I ci/scripts/check-cache-sync.py
+
+      - name: build.sh, crops-run.sh and workflow guard tests (stub kas, docker)
+        run: ci/scripts/check-build.sh
