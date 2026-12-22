@@ -269,7 +269,7 @@ definitions are in `.claude/agents/`.
 | `workflows` | A6 | `.github/workflows/`, `ci/scripts/crops-run.sh`, `ci/scripts/dry-run.sh`, `ci/scripts/build.sh`, `ci/scripts/cache-sync.sh` (M4) | M1 |
 | `infra` | A1, A2, A5 | `infra/`, `scripts/aws/` | M0 |
 | `spot-resilience` | A8 | `ci/scripts/bb-spot.sh`, `ci/scripts/spot-watch.sh` | M6 |
-| `cache-ops` | A7 | `ci/scripts/write-manifest.sh`, `ci/scripts/sstate-prune.py`, `.github/workflows/sstate-prune.yml` | M5 (manifest), M7 |
+| `cache-ops` | A7 | `ci/scripts/write-manifest.sh` with `.py` and its test, `ci/scripts/sstate-prune.py`, `.github/workflows/sstate-prune.yml` | M5 (manifest), M7 |
 | `security-reviewer` | A9 | read-only; every change | M0 |
 | `verifier` | A10 | read-only; runs acceptance tests from a clean checkout | M1 |
 

@@ -11,9 +11,9 @@ The S3 sstate cache stays bounded without hurting the hit rate.
 - Compare each Yocto release's manifests only with `sstate/<release>/` (D28).
   Manifests list paths without the release, so a wrong mapping would make every
   object look unused.
-- `write-manifest.sh`: after a successful trusted build, list the local
-  `SSTATE_DIR` (on an ephemeral runner, exactly the build's working set) and
-  upload it zstd-compressed to `manifests/`.
+- `write-manifest.sh` (built in M5, T5.4): after a successful trusted build it
+  lists the local `SSTATE_DIR` (on an ephemeral runner, the build's working set)
+  and uploads it zstd-compressed to `manifests/`.
 - `sstate-prune.py`: keep the union of the newest 3 manifests per release,
   distro and branch plus every manifest from 30 days; delete other `sstate/`
   objects older than 14 days. Dry run by default, report to `logs/`.
