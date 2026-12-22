@@ -16,9 +16,6 @@ ARG CROPS_BASE=crops/poky:ubuntu-22.04@sha256:b9c23dda35b1711411e58e7806010c8d83
 FROM ${CROPS_BASE}
 
 ARG KAS_VERSION=5.5
-# bitbake needs websockets 10.0 or later on Python 3.10 to reach a ws:// or
-# wss:// hash-equivalence server; Ubuntu 22.04 packages only 9.1.
-ARG WEBSOCKETS_VERSION=10.4
 # Do not override AWSCLI_VERSION or AWSCLI_KEY_FPR with --build-arg except in a
 # reviewed PR that also updates aws-cli-team.asc.
 ARG AWSCLI_VERSION=2.44.5
@@ -38,10 +35,18 @@ RUN apt-get update \
         ca-certificates python3-pip zstd \
  && rm -rf /var/lib/apt/lists/*
 
+RUN pip3 install --no-cache-dir "kas==${KAS_VERSION}"
+
 # websockets lets bitbake talk to Yocto's hash-equivalence server over wss://.
-# The last line fails the build if python3 would import another version.
-RUN pip3 install --no-cache-dir "kas==${KAS_VERSION}" "websockets==${WEBSOCKETS_VERSION}" \
- && python3 -c 'import sys, websockets; sys.exit(websockets.__version__ != sys.argv[1])' "${WEBSOCKETS_VERSION}"
+# Its version and wheel hash are in requirements-websockets.txt, bumped by
+# hand. It is installed after kas, separately, because --require-hashes would
+# otherwise demand a hash for everything kas pulls in. The last command fails
+# the build if python3 would import another version. The file is bind-mounted
+# for this RUN only, so it never enters an image layer.
+RUN --mount=type=bind,source=requirements-websockets.txt,target=/tmp/requirements-websockets.txt \
+    pip3 install --no-cache-dir --require-hashes --no-deps --only-binary=:all: \
+        -r /tmp/requirements-websockets.txt \
+ && python3 -c 'import re, sys, websockets; want = re.search(r"^websockets==(\S+)", open(sys.argv[1]).read(), re.M).group(1); sys.exit(websockets.__version__ != want)' /tmp/requirements-websockets.txt
 
 # AWS CLI v2 from the official x86-64 zip, exact version in the URL, with its
 # detached GPG signature checked against a pinned key fingerprint.
