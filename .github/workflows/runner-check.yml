@@ -3,7 +3,9 @@
 #
 # Dispatch only, and it starts a Spot instance (costs money). Dispatch it twice
 # for the T3.7 ephemeral check: each run must get a fresh instance.
-#   gh workflow run runner-check.yml --ref <branch>
+#   gh workflow run runner-check.yml --ref <branch> [-f pool=ondemand]
+# pool=ondemand is the first use of that pool (T5.2); it is billed at the
+# on-demand price.
 # The OIDC steps at the end assume the read role, which trusts pull requests
 # and main only (D23), so from a feature branch the job passes everything up to
 # that step and then fails at assume-role, by design. Run it from main for a
@@ -45,6 +47,14 @@ name: runner-check
 
 on:
   workflow_dispatch:
+    inputs:
+      pool:
+        description: "runner pool to check"
+        type: choice
+        options:
+          - "spot"
+          - "ondemand"
+        default: "spot"
 
 permissions:
   contents: read
@@ -57,22 +67,24 @@ concurrency:
   group: runner-check-${{ github.run_id }}
   cancel-in-progress: false
 
+# Two jobs because runs-on must be a literal label (check-workflows.sh). They
+# differ in the pool and the condition only.
 jobs:
   check:
-    if: github.repository == 'robwoolley/ouroboros'
+    if: github.repository == 'robwoolley/ouroboros' && inputs.pool == 'spot'
     runs-on: ouroboros-spot
     timeout-minutes: 20
-    permissions:
+    permissions: &permissions
       contents: read
       id-token: write
-    env:
+    env: &env
       CROPS_IMAGE: ${{ vars.CROPS_IMAGE }}
       BUCKET: ${{ secrets.CI_BUCKET }}
       REGION: ${{ vars.CI_REGION }}
       ROLE_ARN: ${{ secrets.AWS_ROLE_READ }}
       WORKDIR: /mnt/nvme/work
       AWS_PAGER: ""
-    steps:
+    steps: &steps
       - name: Check configuration
         run: |
           for name in CROPS_IMAGE BUCKET REGION ROLE_ARN; do
@@ -368,12 +380,21 @@ jobs:
         if: always()
         env:
           JOB_STATUS: ${{ job.status }}
+          POOL: ${{ inputs.pool }}
         run: |
           {
-            echo "### Runner check (Spot runner)"
+            echo "### Runner check ($POOL pool)"
             echo
             echo "- Result: $JOB_STATUS (the step log lists each check)."
             echo "- Ephemeral runner: not tested here. Dispatch this workflow twice and confirm"
             echo "  that the two runs ran on different instances (T3.7)."
             echo "- The DOCKER-USER rule itself is not listed (no sudo); T3.7 checks it on a test host."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  check-ondemand:
+    if: github.repository == 'robwoolley/ouroboros' && inputs.pool == 'ondemand'
+    runs-on: ouroboros-ondemand
+    timeout-minutes: 20
+    permissions: *permissions
+    env: *env
+    steps: *steps

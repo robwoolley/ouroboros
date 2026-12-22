@@ -13,11 +13,18 @@
 #                  must already exist, cache-sync.sh push-start makes them)
 #   KAS_WORK_DIR   default: WORKDIR/build
 #   KAS_MACHINE    if set, must be qemux86-64
+#   FETCH_ALL      0 (default) or 1: after a successful build, fetch the
+#                  sources of everything the target needs, so that recipes
+#                  restored from sstate reach the download mirror too (T5.2)
+#   BUILD_DEADLINE seconds since the epoch; bitbake is stopped cleanly then
+#                  (bb-limit.sh) and the build fails with 1. Unset: no limit.
+#   BUILD_STOP_GRACE  seconds running tasks get after that (default 900)
 # The configuration is fixed: META_ROS_URL and META_ROS_REF must be empty, and
 # with CACHE_WRITE=1 no other KAS_* variable may be set.
 #
 # Logs, under fixed names (the host collects them): KAS_WORK_DIR/ci-logs/
-#   kas-checkout.log kas-dump-resolved.yml bitbake.log local.conf bblayers.conf
+#   kas-checkout.log kas-dump-resolved.yml bitbake.log fetch.log local.conf
+#   bblayers.conf
 #
 # Exit codes (spec section 3.5): 0 success, 1 build failure, 2 config or setup
 # error. A build stopped by a signal is reported as 2, never as 1, so that the
@@ -27,12 +34,18 @@ set -uo pipefail
 
 WORKDIR="$(pwd -P)"
 TARGET="${TARGET:-zlib-native}"
+FETCH_ALL="${FETCH_ALL:-0}"
+BUILD_DEADLINE="${BUILD_DEADLINE:-}"
+BUILD_STOP_GRACE="${BUILD_STOP_GRACE:-900}"
 kas_dir=ouroboros/ci/kas
 
 fail() { echo "::error::build.sh: $2"; exit "$1"; }
 
 [[ "${CACHE_WRITE:-}" =~ ^[01]$ ]] || fail 2 "CACHE_WRITE must be 0 or 1"
 [[ "${USE_CDN:-}" =~ ^[01]$ ]] || fail 2 "USE_CDN must be 0 or 1"
+[[ "$FETCH_ALL" =~ ^[01]$ ]] || fail 2 "FETCH_ALL must be 0 or 1"
+[[ "$BUILD_DEADLINE" =~ ^([0-9]{1,12})?$ ]] || fail 2 "BUILD_DEADLINE must be seconds since the epoch"
+[[ "$BUILD_STOP_GRACE" =~ ^[0-9]{1,5}$ ]] || fail 2 "BUILD_STOP_GRACE must be a number of seconds"
 # TARGET comes from a workflow input and ends up inside a shell command
 # (kas shell -c): bitbake target names only, optionally with a :do_task.
 [[ "$TARGET" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*(:do_[a-z0-9_]+)?$ ]] ||
@@ -99,18 +112,53 @@ kas dump --resolve-refs "$config" > "$LOGDIR/kas-dump-resolved.yml" || fail 2 "k
 cat "$LOGDIR/kas-dump-resolved.yml"
 echo "::endgroup::"
 
-# kas shell -c, unlike kas build, hands back bitbake's own exit code.
-echo "::group::bitbake $TARGET"
-kas shell "$config" -c "bitbake $TARGET" 2>&1 | tee "$LOGDIR/bitbake.log"
-rc="${PIPESTATUS[0]}"
-echo "::endgroup::"
+limit_flag="$LOGDIR/time-limit"
+rm -f -- "$limit_flag" "$LOGDIR/fetch.log"
+
+# bitbake_step <log name> <bitbake args...>: sets rc to bitbake's exit code.
+# kas shell -c, unlike kas build, hands it back.
+bitbake_step() {
+    local log="$1" cmd
+    shift
+    cmd="bitbake $*"
+    if [ -n "$BUILD_DEADLINE" ]; then
+        [ "$(date +%s)" -lt "$BUILD_DEADLINE" ] || fail 2 "the time limit passed before bitbake started"
+        cmd="$(printf '%q ' "$WORKDIR/ouroboros/ci/scripts/bb-limit.sh" \
+            "$BUILD_DEADLINE" "$BUILD_STOP_GRACE" "$limit_flag")$*"
+    fi
+    echo "::group::bitbake $*"
+    kas shell "$config" -c "$cmd" 2>&1 | tee "$LOGDIR/$log"
+    rc="${PIPESTATUS[0]}"
+    echo "::endgroup::"
+}
+
+# finish <what>: end the build according to rc. A build stopped at the time
+# limit is a failed build (1) that ended cleanly, whatever bitbake said.
+finish() {
+    if [ -e "$limit_flag" ]; then
+        case "$rc" in
+            0|1) fail 1 "$1 was stopped at the time limit" ;;
+        esac
+    fi
+    case "$rc" in
+        0) echo "$1 succeeded" ;;
+        1) fail 1 "$1 failed" ;;
+        *) fail 2 "$1 did not finish normally (exit $rc)" ;;
+    esac
+}
 
 # Keep the generated local.conf and bblayers.conf with the logs.
-cp -f "$KAS_WORK_DIR/build/conf/local.conf" "$KAS_WORK_DIR/build/conf/bblayers.conf" \
-    "$LOGDIR/" 2>/dev/null || true
+keep_conf() {
+    cp -f "$KAS_WORK_DIR/build/conf/local.conf" "$KAS_WORK_DIR/build/conf/bblayers.conf" \
+        "$LOGDIR/" 2>/dev/null || true
+}
+trap keep_conf EXIT
 
-case "$rc" in
-    0) echo "bitbake $TARGET succeeded" ;;
-    1) fail 1 "bitbake $TARGET failed" ;;
-    *) fail 2 "bitbake $TARGET did not finish normally (exit $rc)" ;;
-esac
+bitbake_step bitbake.log "$TARGET"
+finish "bitbake $TARGET"
+
+if [ "$FETCH_ALL" = 1 ]; then
+    # -k: one unreachable source must not stop the rest being mirrored.
+    bitbake_step fetch.log -k --runall=fetch "$TARGET"
+    finish "fetching all sources of $TARGET"
+fi
