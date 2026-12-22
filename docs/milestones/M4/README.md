@@ -82,7 +82,7 @@ must not assume excess jobs wait.
 | --- | --- | --- | --- |
 | T4.1 Mirrors fragment | container-build | done | [T4.1](T4.1-mirrors-fragment.md) |
 | T4.2 meta-ros-ci layer | container-build | done | [T4.2](T4.2-meta-ros-ci-layer.md) |
-| T4.3 Cache-write fragment | container-build | todo | [T4.3](T4.3-cache-write-fragment.md) |
+| T4.3 Cache-write fragment | container-build | done | [T4.3](T4.3-cache-write-fragment.md) |
 | T4.4 Host cache sync and hashserv save/restore | workflows | in progress | [T4.4](T4.4-host-cache-sync.md) |
 | T4.5 Build workflow skeleton | workflows | todo | [T4.5](T4.5-build-workflow.md) |
 | T4.6 Verify M4 | verifier | todo | [T4.6](T4.6-verify.md) |
