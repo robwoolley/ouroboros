@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# check-build.sh - offline tests for build.sh, the environment that crops-run.sh
-# passes to the container, and the check-workflows.sh rules for build.yml.
+# check-build.sh - offline tests for build.sh, bb-limit.sh, the environment that
+# crops-run.sh passes to the container, the cache-build action that build.yml and
+# cache-seed.yml run, and the check-workflows.sh rules for them.
 # Stub kas and docker go first on PATH: nothing is built and no container runs.
 # Run: ci/scripts/check-build.sh   Exit 0 all passed, 1 otherwise.
 set -uo pipefail
@@ -32,7 +33,14 @@ case "$1" in
         [ -z "${STUB_UNLOCKED:-}" ] || echo 'Using branch without commit for repository "x" is unsafe.'
         [ -z "${STUB_LEGACY:-}" ] || echo 'Using deprecated refspec for repository "x". You should migrate.'
         exit "${STUB_CHECKOUT_RC:-0}" ;;
-    shell) exit "${STUB_BITBAKE_RC:-0}" ;;
+    shell)
+        case "$4" in
+            *--runall=fetch*) rc="${STUB_FETCH_RC:-0}"; hit="${STUB_FETCH_LIMIT:-}" ;;
+            *) rc="${STUB_BITBAKE_RC:-0}"; hit="${STUB_LIMIT:-}" ;;
+        esac
+        # What bb-limit.sh does at the deadline.
+        [ -z "$hit" ] || : > "$PWD/build/ci-logs/time-limit"
+        exit "$rc" ;;
     dump)
         [ -z "${STUB_DUMP_WARN:-}" ] ||
             echo "Using branch without commit for repository \"$STUB_DUMP_WARN\" is unsafe." >&2
@@ -94,6 +102,77 @@ for bad in KAS_DISTRO=x KAS_TARGET=x KAS_REPO_REF_DIR=/x "CI_OUTBOX_DIR=" "CI_OU
 done
 check "a reading build needs no outbox" run 0 CI_OUTBOX_DIR=
 
+# ---- fetching every source, and the time limit (T5.2) ---------------------------
+later=$(($(date +%s) + 3600))
+check "no fetch by default" run 0
+check "no fetch pass then" not_logged 'runall'
+check "FETCH_ALL=1 passes" run 0 FETCH_ALL=1
+check "it fetches everything for the target" logged '-c bitbake -k --runall=fetch zlib-native$'
+check "after the build" test "$(grep -c -e ' -c bitbake' "$tmp/kas.log")" = 2
+check "a failed fetch is 1" run 1 FETCH_ALL=1 STUB_FETCH_RC=1
+check "a killed fetch is 2" run 2 FETCH_ALL=1 STUB_FETCH_RC=137
+check "no fetch after a failed build" run 1 FETCH_ALL=1 STUB_BITBAKE_RC=1
+check "no fetch pass after that" not_logged 'runall'
+check "a deadline runs bitbake under bb-limit.sh" run 0 BUILD_DEADLINE="$later" BUILD_STOP_GRACE=7
+check "with the deadline, the grace and the flag" \
+    logged "-c .*/ouroboros/ci/scripts/bb-limit.sh $later 7 .*/ci-logs/time-limit zlib-native\$"
+check "no bb-limit.sh without a deadline" run 0
+check "plain bitbake then" not_logged 'bb-limit'
+for codes in 0 1; do
+    check "stopped at the limit with bitbake exit $codes is 1" \
+        run 1 BUILD_DEADLINE="$later" STUB_LIMIT=1 STUB_BITBAKE_RC="$codes" FETCH_ALL=1
+    check "no fetch after the limit (exit $codes)" not_logged 'runall'
+done
+check "forced to stop and killed is 2" run 2 BUILD_DEADLINE="$later" STUB_LIMIT=1 STUB_BITBAKE_RC=137
+check "the fetch stopped at the limit is 1" run 1 BUILD_DEADLINE="$later" FETCH_ALL=1 STUB_FETCH_LIMIT=1
+check "an old flag does not fail the next build" run 0
+check "a deadline already past is 2" run 2 BUILD_DEADLINE=1
+check "no bitbake then" not_logged 'bitbake'
+for bad in FETCH_ALL=2 BUILD_DEADLINE=soon 'BUILD_DEADLINE=1;id' BUILD_STOP_GRACE=x; do
+    check "rejects $bad" run 2 "$bad"
+    check "no kas run for $bad" no_kas
+done
+
+# bb-limit.sh itself, with a stand-in that takes SIGINT as bitbake's UI does:
+# the first one stops it cleanly, or it waits for a second.
+cat > "$tmp/bin/bitbake" <<'STUB'
+#!/usr/bin/env python3
+import os, signal, sys, time
+count = 0
+def interrupt(number, frame):
+    global count
+    count += 1
+    print("interrupt", count, flush=True)
+    if count >= int(os.environ.get("STUB_NEEDS", "1")):
+        sys.exit(1)
+signal.signal(signal.SIGINT, interrupt)
+end = time.time() + float(os.environ.get("STUB_RUNS", "30"))
+while time.time() < end:
+    time.sleep(0.1)
+sys.exit(0)
+STUB
+chmod +x "$tmp/bin/bitbake"
+# limit <expected exit> <seconds to the deadline> <grace> <VAR=value...>
+limit() {
+    local want="$1" in="$2" grace="$3" rc=0
+    shift 3
+    rm -f -- "${tmp:?}/flag"
+    # Through a pipe in a non-interactive shell, as build.sh runs it.
+    # shellcheck disable=SC2016  # expanded by the inner shell
+    env -i PATH="$tmp/bin:$PATH" "$@" bash -c \
+        '"$1" "$(($(date +%s) + $2))" "$3" "$4" target | cat; exit "${PIPESTATUS[0]}"' \
+        _ "$scripts/bb-limit.sh" "$in" "$grace" "$tmp/flag" > "$tmp/out" 2>&1 || rc=$?
+    [[ "$rc" == "$want" ]]
+}
+interrupts() { [[ "$(grep -c '^interrupt' "$tmp/out")" == "$1" ]]; }
+check "a build inside the limit ends by itself" limit 0 30 5 STUB_RUNS=1
+check "no flag then" test ! -e "$tmp/flag"
+check "at the deadline bitbake is interrupted" limit 1 1 30
+check "once" interrupts 1
+check "and the flag is made" test -e "$tmp/flag"
+check "after the grace it is interrupted again" limit 1 1 1 STUB_NEEDS=2
+check "twice" interrupts 2
+
 # ---- the lock file (D33) -------------------------------------------------------
 check "an unlocked repository fails the build" run 2 STUB_UNLOCKED=1
 check "no bitbake with an unlocked repository" not_logged 'bitbake'
@@ -149,7 +228,7 @@ check "a failed kas dump is 2" dry_fails 2 STUB_DUMP_RC=1
 
 # ---- crops-run.sh pass-through -----------------------------------------------
 pass=(CACHE_WRITE USE_CDN CI_MIRROR_DIR CI_OUTBOX_DIR AWS_REGION AWS_DEFAULT_REGION TARGET
-    KAS_WORK_DIR KAS_MACHINE)
+    KAS_WORK_DIR KAS_MACHINE FETCH_ALL BUILD_DEADLINE BUILD_STOP_GRACE)
 deny=(AWS_ROLE_READ AWS_ROLE_WRITE AWS_ROLE_ARN AWS_PROFILE AWS_SESSION_TOKEN AWS_ACCESS_KEY_ID
     AWS_SECRET_ACCESS_KEY AWS_WEB_IDENTITY_TOKEN_FILE CI_BUCKET CI_REGION CI_HASHSERV_DB
     ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN GITHUB_TOKEN)
@@ -184,25 +263,51 @@ for bad in other-name 'ouroboros-a b' 'ouroboros-'; do
     check "crops-run.sh refuses the name '$bad'" test "$rc" = 2
 done
 
-# ---- build.yml agrees with the scripts ----------------------------------------
-yml="$repo/.github/workflows/build.yml"
-value() { sed -n "s/^      $1: //p" "$yml"; }
-check "CI_HASHSERV_DB is bitbake's database under KAS_WORK_DIR" \
-    test "$(value CI_HASHSERV_DB)" = "$(value KAS_WORK_DIR)/build/cache/hashserv.db"
-check "the mirror is under WORKDIR" test "$(value CI_MIRROR_DIR)" = "$(value WORKDIR)/ci-mirror"
-check "the outbox is under WORKDIR" test "$(value CI_OUTBOX_DIR)" = "$(value WORKDIR)/ci-outbox"
-no_static_credentials() { ! grep -q 'uses:.*configure-aws-credentials' "$yml"; }
-check "no configure-aws-credentials in build.yml" no_static_credentials
+# ---- the workflows agree with the scripts --------------------------------------
+action="$repo/.github/actions/cache-build/action.yml"
+for name in build cache-seed; do
+    yml="$repo/.github/workflows/$name.yml"
+    value() { sed -n "s/^      $1: //p" "$yml" | tr -d '"'; }
+    check "$name: CI_HASHSERV_DB is bitbake's database under KAS_WORK_DIR" \
+        test "$(value CI_HASHSERV_DB)" = "$(value KAS_WORK_DIR)/build/cache/hashserv.db"
+    check "$name: the mirror is under WORKDIR" test "$(value CI_MIRROR_DIR)" = "$(value WORKDIR)/ci-mirror"
+    check "$name: the outbox is under WORKDIR" test "$(value CI_OUTBOX_DIR)" = "$(value WORKDIR)/ci-outbox"
+    check "$name runs the shared steps" grep -q -x -F '        uses: ./ouroboros/.github/actions/cache-build' "$yml"
+    # The build's limit, its grace, the host's backstop margin and the drain
+    # leave at least 10 minutes for the database, the logs and the summary.
+    spare=$(($(sed -n 's/^    timeout-minutes: //p' "$yml" | head -n 1) * 60 -
+        $(value BUILD_LIMIT_SECONDS) - $(value BUILD_STOP_GRACE) - 300 -
+        $(value CACHE_DRAIN_TIMEOUT) - 60))
+    check "$name: the time budget fits the job timeout" test "$spare" -ge 600
+    check "$name: no workflow-level concurrency" test -z "$(grep '^concurrency:' "$yml")"
+    check "$name: no static credentials action" test -z "$(grep 'configure-aws-credentials' "$yml")"
+done
+check "build.yml: only main joins cache-wrynose" grep -q -F \
+    "group: \${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || format('cache-skipped-{0}', github.run_id) }}" \
+    "$repo/.github/workflows/build.yml"
+for pool in ondemand spot; do
+    check "cache-seed.yml: only the chosen job ($pool) joins cache-wrynose" grep -q -F \
+        "group: \${{ github.ref == 'refs/heads/main' && inputs.pool == '$pool' && 'cache-wrynose' || format('cache-skipped-{0}-$pool', github.run_id) }}" \
+        "$repo/.github/workflows/cache-seed.yml"
+    check "cache-seed.yml: the $pool job runs only when chosen" grep -q -x -F \
+        "    if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main' && inputs.pool == '$pool'" \
+        "$repo/.github/workflows/cache-seed.yml"
+done
+seed_yml="$repo/.github/workflows/cache-seed.yml"
+check "the seed writes the cache" grep -q -x -F '      CACHE_WRITE: "1"' "$seed_yml"
+check "the seed fetches every source" grep -q -x -F '      FETCH_ALL: "1"' "$seed_yml"
+no_static_credentials() { ! grep -q 'uses:.*configure-aws-credentials' "$action"; }
+check "no configure-aws-credentials in the action" no_static_credentials
 
-# ---- build.yml's own run: blocks ----------------------------------------------
+# ---- the action's run: blocks --------------------------------------------------
 # step <name>: print that step's run: block.
 step() {
-    awk -v want="      - name: $1" '
+    awk -v want="    - name: $1" '
         $0 == want { found = 1; next }
-        found && /^      - name:/ { exit }
-        found && /^        run: \|$/ { body = 1; next }
-        body && ($0 == "" || /^          /) { print substr($0, 11) }
-    ' "$yml"
+        found && /^    - name:/ { exit }
+        found && /^      run: \|$/ { body = 1; next }
+        body && ($0 == "" || /^        /) { print substr($0, 9) }
+    ' "$action"
 }
 printf '#!/bin/sh\n' > "$tmp/bin/df"
 cp "$tmp/bin/df" "$tmp/bin/nproc"
@@ -215,14 +320,16 @@ hostcheck() {
     local want="$1" rc=0
     shift
     env -i PATH="$tmp/bin:$PATH" GITHUB_REF=refs/heads/main TARGET=zlib-native CACHE_WRITE=1 \
-        USE_CDN=1 CACHE_SESSION_SECONDS=3600 CROPS_IMAGE=stub@sha256:0 CI_REGION=r \
+        USE_CDN=1 FETCH_ALL=0 BUILD_LIMIT_SECONDS=60 BUILD_STOP_GRACE=5 GITHUB_ENV="$tmp/env" \
+        CACHE_SESSION_SECONDS=3600 CROPS_IMAGE=stub@sha256:0 CI_REGION=r \
         KAS_WORK_DIR=/w KAS_MACHINE=qemux86-64 "$@" \
         bash --noprofile --norc -eo pipefail "$tmp/check.sh" > /dev/null 2>&1 || rc=$?
     [[ "$rc" == "$want" ]]
 }
 check "the host check passes the defaults" hostcheck 0
+check "it notes when the job started" grep -q '^JOB_STARTED=[0-9]*$' "$tmp/env"
 for bad in KAS_DISTRO=x KAS_TARGET=x KAS_MACHINE=other META_ROS_URL=x META_ROS_REF=x \
-    GITHUB_REF=refs/heads/x; do
+    GITHUB_REF=refs/heads/x FETCH_ALL=yes BUILD_LIMIT_SECONDS=0 BUILD_STOP_GRACE=; do
     check "the host check rejects $bad" hostcheck 2 "$bad"
 done
 check "a reading run may set other KAS_ names" hostcheck 0 CACHE_WRITE=0 KAS_DISTRO=x
@@ -232,18 +339,26 @@ cat > "$tmp/ws/ouroboros/ci/scripts/crops-run.sh" <<'STUB'
 #!/bin/sh
 env > "$STUB_ENV"
 printf 'unterminated output'
+sleep "${STUB_SECONDS:-0}"
 exit "${STUB_RC:-0}"
 STUB
 chmod +x "$tmp/ws/ouroboros/ci/scripts/crops-run.sh"
 step "Build" > "$tmp/build-step.sh"
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$tmp/backstop.log" > "$tmp/bin/docker"
 build_step() { # build_step <container exit> <expected step exit>
     local rc=0
+    local container="$1" want="$2" saved="${3:-$1}"
+    shift 2
+    [[ $# == 0 ]] || shift
     : > "$tmp/output"
+    rm -f -- "${tmp:?}/backstop.log"
     env -i PATH="$tmp/bin:$PATH" GITHUB_WORKSPACE="$tmp/ws" GITHUB_OUTPUT="$tmp/output" \
-        STUB_ENV="$tmp/container.env" STUB_RC="$1" \
+        RUNNER_TEMP="$tmp" JOB_STARTED="$(date +%s)" BUILD_LIMIT_SECONDS=3600 BUILD_STOP_GRACE=60 \
+        CROPS_NAME=ouroboros-build-1-1 \
+        STUB_ENV="$tmp/container.env" STUB_RC="$container" "$@" \
         bash --noprofile --norc -eo pipefail "$tmp/build-step.sh" > "$tmp/out" 2>&1 || rc=$?
     token="$(sed -n 's/^::stop-commands:://p' "$tmp/out")"
-    [[ "$rc" == "$2" ]] && grep -q -x "rc=$1" "$tmp/output"
+    [[ "$rc" == "$want" ]] && grep -q -x "rc=$saved" "$tmp/output"
 }
 resumed_once() { [[ -n "$token" && "$(grep -c -x -F "::$token::" "$tmp/out")" == 1 ]]; }
 token_private() { [[ -n "$token" ]] && ! grep -q -F "$token" "$tmp/container.env" "$tmp/output"; }
@@ -252,6 +367,15 @@ for codes in "0 0" "1 1" "125 2" "137 137"; do
     check "build step: container exit $container_rc gives $step_rc" build_step "$container_rc" "$step_rc"
     check "workflow commands resume once after exit $container_rc" resumed_once
     check "the stop token stays out of the container after exit $container_rc" token_private
+done
+check "the container gets the deadline" grep -q '^BUILD_DEADLINE=[0-9]*$' "$tmp/container.env"
+check "no backstop inside the limit" test ! -e "$tmp/backstop.log"
+# A container still running after the deadline, the grace and the margin: the
+# host stops it, and its exit code, whatever it is, does not count as clean.
+for container_rc in 0 1; do
+    check "the backstop turns exit $container_rc into 2" build_step "$container_rc" 2 2 \
+        BUILD_LIMIT_SECONDS=1 BUILD_STOP_GRACE=0 BUILD_KILL_MARGIN=0 STUB_SECONDS=3
+    check "and stops that container" grep -q -x 'stop --time 60 ouroboros-build-1-1' "$tmp/backstop.log"
 done
 
 cat > "$tmp/bin/docker" <<'STUB'
@@ -281,17 +405,32 @@ check "stop step with the build still running" stop_step 0 1
 check "that container, by name, is stopped" docker_stopped
 check "only that name is looked for" grep -q -x -F 'ps --quiet --filter name=^ouroboros-build-1-1$' "$tmp/docker.log"
 check "stop step fails if it stays up" stop_step 1 1 STUB_STUCK=1
-line_of() { grep -n -x -F -e "      - name: $1" "$yml" | cut -d: -f1; }
+line_of() { grep -n -x -F -e "    - name: $1" "$action" | cut -d: -f1; }
 check "the container is stopped before the drain" \
     test "$(line_of "Stop the build container")" -lt "$(line_of "Upload what is left")"
 
-# 3: concurrency is on the job, and only main shares the release's queue.
-no_workflow_concurrency() { ! grep -q '^concurrency:' "$yml"; }
-check "no workflow-level concurrency" no_workflow_concurrency
-check "only main joins cache-wrynose" grep -q -F \
-    "group: \${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || format('cache-skipped-{0}', github.run_id) }}" "$yml"
+# ---- the job summary -----------------------------------------------------------
+step "Summary" > "$tmp/summary.sh"
+mkdir -p "$tmp/rt/build-logs"
+printf 'Initialising tasks...Sstate summary: Wanted 8 Local 0\nbb-limit: time limit reached; x\n' \
+    > "$tmp/rt/build-logs/build__ci-logs__bitbake.log"
+printf 'NOTE: Tasks Summary: Attempted 4 tasks\n' > "$tmp/rt/build-logs/build__ci-logs__fetch.log"
+summary() {
+    rm -f -- "${tmp:?}/summary.md"
+    env -i PATH="$PATH" RUNNER_TEMP="$tmp/rt" GITHUB_STEP_SUMMARY="$tmp/summary.md" TARGET=ros-image-core \
+        CACHE_WRITE=1 USE_CDN=1 FETCH_ALL=1 CACHE_SESSION_SECONDS=3600 CROPS_IMAGE=stub@sha256:0 \
+        ACTION_STATUS=failure BUILD_RC=1 \
+        bash --noprofile --norc -eo pipefail "$tmp/summary.sh"
+}
+check "the summary step runs" summary
+for line in '- Result: failure (build exit code: 1, 0 s)' '- Stopped at the time limit' \
+    '    Sstate summary: Wanted 8 Local 0' 'Fetching all sources:' '    Tasks Summary: Attempted 4 tasks'; do
+    check "the summary shows: $line" grep -q -x -F -e "$line" "$tmp/summary.md"
+done
+rm -f -- "${tmp:?}/rt/build-logs/"*
+check "the summary runs with no logs" summary
 
-# ---- check-workflows.sh rules for build.yml -----------------------------------
+# ---- check-workflows.sh rules for the dispatch-only files ----------------------
 cases=0
 # guard <expected exit> <file name> <on: block> <runs-on value> [echo argument]
 guard() {
@@ -305,6 +444,12 @@ guard() {
 }
 dispatch=$'on:\n  workflow_dispatch:\n    inputs:\n      target:\n        default: x'
 check "build.yml may use a self-hosted label" guard 0 build.yml "$dispatch" ouroboros-spot
+check "cache-seed.yml may use one" guard 0 cache-seed.yml "$dispatch" ouroboros-ondemand
+check "cache-seed.yml: no schedule" guard 1 cache-seed.yml "$dispatch"$'\n  schedule:' ouroboros-ondemand
+check "cache-seed.yml: no push trigger" guard 1 cache-seed.yml "$dispatch"$'\n  push:' ouroboros-ondemand
+# shellcheck disable=SC2016  # literal workflow expression
+check "cache-seed.yml: no expression in runs-on" guard 1 cache-seed.yml "$dispatch" '${{ inputs.pool }}'
+check "cache-seed.yml: no alias in runs-on" guard 1 cache-seed.yml "$dispatch" '*pool'
 check "another file may not" guard 1 other.yml "$dispatch" ouroboros-spot
 check "no push trigger" guard 1 build.yml "$dispatch"$'\n  push:' ouroboros-spot
 check "no pull_request trigger" guard 1 build.yml "$dispatch"$'\n  pull_request:' ouroboros-spot

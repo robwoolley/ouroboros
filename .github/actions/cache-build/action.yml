@@ -1,0 +1,273 @@
+# The host steps of a cache build, shared by build.yml and cache-seed.yml
+# (T5.2). A composite action, not a reusable workflow: the write role's trust
+# names the calling workflow file (job_workflow_ref).
+#
+# The caller checks out ouroboros into GITHUB_WORKSPACE/ouroboros (with
+# persist-credentials: false), gives the job id-token: write, and sets these in
+# the job's env: CROPS_IMAGE, CI_REGION, WORKDIR, KAS_WORK_DIR, CI_MIRROR_DIR,
+# CI_OUTBOX_DIR, CI_HASHSERV_DB, ROS_DISTRO, YOCTO_RELEASE, KAS_MACHINE, TARGET,
+# CACHE_WRITE, USE_CDN, FETCH_ALL, BUILD_LIMIT_SECONDS, BUILD_STOP_GRACE,
+# CACHE_SESSION_SECONDS, CACHE_DRAIN_TIMEOUT and CROPS_NAME.
+#
+# Time limits: a composite step cannot set timeout-minutes, so the build is
+# limited inside its step. BUILD_LIMIT_SECONDS after the first step bitbake is
+# asked to stop (bb-limit.sh); it then has BUILD_STOP_GRACE seconds for its
+# running tasks. The exit code is still 0 or 1, so the hash database is saved.
+# The job's timeout-minutes must leave room after that for the drain
+# (CACHE_DRAIN_TIMEOUT), the database and the logs.
+#
+# The runner host moves the cache (ci/scripts/cache-sync.sh, D19, D27), from
+# the checkout in GITHUB_WORKSPACE, which the container cannot change. The
+# container gets a copy under WORKDIR, no credentials and no bucket name.
+# Everything under WORKDIR is untrusted after the build step starts.
+
+name: cache-build
+description: Copy the cache in, build in the CROPS container, upload, save logs and summarise.
+
+inputs:
+  bucket:
+    description: "S3 cache bucket name (from a secret)"
+    required: true
+  read-role:
+    description: "read role ARN (from a secret); used when CACHE_WRITE is 0"
+    default: ""
+  write-role:
+    description: "write role ARN (from a secret); used when CACHE_WRITE is 1"
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Check configuration and inputs
+      shell: bash
+      run: |
+        die() { echo "::error::$1"; exit 2; }
+        # The time limit counts from here, as the job's own timeout does from
+        # just before.
+        echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        [ "$GITHUB_REF" = refs/heads/main ] || die "This workflow runs from main only."
+        [[ "$TARGET" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*(:do_[a-z0-9_]+)?$ ]] ||
+          die "target must be a bitbake target name, optionally with a :do_task suffix."
+        [[ "$CACHE_WRITE" =~ ^[01]$ ]] || die "CACHE_WRITE must be 0 or 1."
+        [[ "$USE_CDN" =~ ^[01]$ ]] || die "USE_CDN must be 0 or 1."
+        [[ "$FETCH_ALL" =~ ^[01]$ ]] || die "FETCH_ALL must be 0 or 1."
+        [[ "$BUILD_LIMIT_SECONDS" =~ ^[1-9][0-9]{0,5}$ ]] || die "BUILD_LIMIT_SECONDS must be a number of seconds."
+        [[ "$BUILD_STOP_GRACE" =~ ^[0-9]{1,5}$ ]] || die "BUILD_STOP_GRACE must be a number of seconds."
+        [[ "$CACHE_SESSION_SECONDS" =~ ^(900|3600)$ ]] || die "session_seconds must be 900 or 3600."
+        [[ "$CROPS_IMAGE" == *@sha256:* ]] || die "Repository variable CROPS_IMAGE is not set or not pinned by digest."
+        [ -n "$CI_REGION" ] || die "Repository variable CI_REGION is not set."
+        # The callers have no meta-ros inputs, so these can only come from
+        # the runner or from an edit, and either would change what is built.
+        [ -z "${META_ROS_URL:-}${META_ROS_REF:-}" ] || die "META_ROS_URL and META_ROS_REF are not supported here."
+        [ "${KAS_MACHINE:-}" = qemux86-64 ] || die "KAS_MACHINE must be qemux86-64."
+        # Before the cache is touched. build.sh checks the same again.
+        if [ "$CACHE_WRITE" = 1 ]; then
+          for name in "${!KAS_@}"; do
+            case "$name" in
+              KAS_WORK_DIR | KAS_MACHINE) ;;
+              *) die "$name is set: overrides are not allowed with cache writes on." ;;
+            esac
+          done
+        fi
+        df -h /mnt/nvme
+        nproc
+        free -g
+
+    - name: Stage ouroboros into the work directory
+      # A git checkout: kas takes the meta-ros-ci layer from it.
+      id: stage
+      shell: bash
+      run: |
+        mkdir -p "$WORKDIR"
+        rm -rf -- "${WORKDIR:?}/ouroboros"
+        cp -a "$GITHUB_WORKSPACE/ouroboros" "$WORKDIR/ouroboros"
+
+    - name: Copy the cache in
+      shell: bash
+      env:
+        CI_BUCKET: ${{ inputs.bucket }}
+        AWS_ROLE_READ: ${{ env.CACHE_WRITE != '1' && inputs.read-role || '' }}
+        AWS_ROLE_WRITE: ${{ env.CACHE_WRITE == '1' && inputs.write-role || '' }}
+      run: |
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" pull | tee "$RUNNER_TEMP/pull.log"
+
+    - name: Restore the hash database
+      shell: bash
+      env:
+        CI_BUCKET: ${{ inputs.bucket }}
+        AWS_ROLE_READ: ${{ env.CACHE_WRITE != '1' && inputs.read-role || '' }}
+        AWS_ROLE_WRITE: ${{ env.CACHE_WRITE == '1' && inputs.write-role || '' }}
+      run: |
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" hashserv-restore
+
+    - name: Start the upload loop
+      id: push
+      if: env.CACHE_WRITE == '1'
+      shell: bash
+      env:
+        CI_BUCKET: ${{ inputs.bucket }}
+        AWS_ROLE_WRITE: ${{ inputs.write-role }}
+      run: |
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" push-start
+
+    - name: Build
+      id: build
+      shell: bash
+      run: |
+        start="$(date +%s)"
+        rc=0
+        # build.sh hands this to bitbake's watcher (bb-limit.sh).
+        export BUILD_DEADLINE=$((JOB_STARTED + BUILD_LIMIT_SECONDS))
+        # The host's backstop, for a build that the watcher cannot stop (a
+        # hang before bitbake, or bitbake ignoring it): stop the container.
+        # That build did not end cleanly, so its database is not saved.
+        hard=$((BUILD_DEADLINE + BUILD_STOP_GRACE + ${BUILD_KILL_MARGIN:-300}))
+        rm -f -- "${RUNNER_TEMP:?}/build-hard-stop"
+        (
+          while [ "$(date +%s)" -lt "$hard" ]; do sleep 1; done
+          : > "$RUNNER_TEMP/build-hard-stop"
+          # Again if it was not running yet (an image pull that hangs).
+          while :; do docker stop --time 60 "$CROPS_NAME" || true; sleep 30; done
+        ) > /dev/null 2>&1 &
+        watchdog=$!
+        # The build's output is untrusted: stop the runner from acting on
+        # workflow commands in it. The token is a plain shell variable, so
+        # the container never gets it. The trap resumes if this step is
+        # stopped; the newline ends any unfinished line of output first.
+        read -r token < /proc/sys/kernel/random/uuid
+        resume() { printf '\n::%s::\n' "$token"; kill "$watchdog" 2>/dev/null || true; }
+        trap resume EXIT
+        echo "::stop-commands::$token"
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/crops-run.sh" ouroboros/ci/scripts/build.sh || rc=$?
+        resume
+        trap - EXIT
+        if [ -e "$RUNNER_TEMP/build-hard-stop" ]; then
+          echo "::error::The build did not stop at its time limit, so its container was stopped."
+          rc=2
+        fi
+        # build.sh's own ::error:: line was not acted on, so say it here.
+        [ "$rc" = 0 ] || echo "::error::The build failed with exit code $rc; see the log above."
+        # hashserv-save saves only after 0 or 1, so pass the real code on.
+        {
+          echo "rc=$rc"
+          echo "seconds=$(($(date +%s) - start))"
+        } >> "$GITHUB_OUTPUT"
+        # 125 to 127: docker could not run the container (spec 3.5: setup).
+        case "$rc" in
+          125 | 126 | 127) exit 2 ;;
+          *) exit "$rc" ;;
+        esac
+
+    - name: Stop the build container
+      # A step that is cancelled can kill the docker client and leave the
+      # container running, still writing to the outbox.
+      if: always()
+      shell: bash
+      run: |
+        running() { docker ps --quiet --filter "name=^${CROPS_NAME}\$"; }
+        if [ -n "$(running)" ]; then
+          echo "::warning::The build container was still running; stopping it."
+          docker stop --time 30 "$CROPS_NAME" > /dev/null || true
+          if [ -n "$(running)" ]; then
+            echo "::error::The build container could not be stopped."
+            exit 1
+          fi
+        fi
+
+    - name: Upload what is left
+      if: always() && env.CACHE_WRITE == '1' && steps.push.outcome == 'success'
+      shell: bash
+      env:
+        CI_BUCKET: ${{ inputs.bucket }}
+        AWS_ROLE_WRITE: ${{ inputs.write-role }}
+      run: |
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" drain
+
+    - name: Save the hash database
+      id: save
+      # No exit code means the build step did not finish, so nothing is saved.
+      if: always() && env.CACHE_WRITE == '1' && steps.build.outputs.rc != ''
+      shell: bash
+      env:
+        BUILD_RC: ${{ steps.build.outputs.rc }}
+        CI_BUCKET: ${{ inputs.bucket }}
+        AWS_ROLE_WRITE: ${{ inputs.write-role }}
+      run: |
+        log="$RUNNER_TEMP/save.log"
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" hashserv-save "$BUILD_RC" | tee "$log"
+        # hashserv-save exits 0 when it finds no database, so check that a
+        # successful build really saved one.
+        if [ "$BUILD_RC" = 0 ] && ! grep -q '^cache-sync: saved the hash database' "$log"; then
+          echo "::error::The build passed but the hash database was not saved."
+          exit 1
+        fi
+
+    - name: Collect logs
+      # Through cache-sync.sh, which follows no symlink the build may have
+      # made. upload-artifact would follow one.
+      id: collect
+      if: always() && steps.stage.outcome == 'success'
+      shell: bash
+      run: |
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" collect-logs "$RUNNER_TEMP/build-logs" \
+          build/ci-logs/kas-checkout.log \
+          build/ci-logs/kas-dump-resolved.yml \
+          build/ci-logs/bitbake.log \
+          build/ci-logs/fetch.log \
+          build/ci-logs/local.conf \
+          build/ci-logs/bblayers.conf
+
+    - name: Upload logs
+      if: always() && steps.stage.outcome == 'success'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: build-logs
+        path: ${{ runner.temp }}/build-logs
+        if-no-files-found: warn
+        retention-days: 14
+
+    - name: Summary
+      if: always()
+      shell: bash
+      env:
+        BUILD_RC: ${{ steps.build.outputs.rc }}
+        BUILD_SECONDS: ${{ steps.build.outputs.seconds }}
+        SAVE_OUTCOME: ${{ steps.save.outcome }}
+        # job.status is not updated until the whole action has ended.
+        ACTION_STATUS: ${{ github.action_status }}
+      run: |
+        # Reads only the host's copies, never a path under WORKDIR.
+        log="$RUNNER_TEMP/build-logs/build__ci-logs__bitbake.log"
+        fetch="$RUNNER_TEMP/build-logs/build__ci-logs__fetch.log"
+        # bitbake puts "Initialising tasks..." in front of the sstate line.
+        results() { { grep -oE '(Sstate summary|Tasks Summary):.*' "$1" || true; } | tail -n 5 | cut -c 1-300 | sed 's/^/    /'; }
+        {
+          echo "### Build"
+          echo
+          # The target is only shown if it has the expected form.
+          if [[ "$TARGET" =~ ^[A-Za-z0-9][A-Za-z0-9._+:-]*$ ]]; then
+            echo "- Target: \`$TARGET\`"
+          fi
+          echo "- Result: $ACTION_STATUS (build exit code: ${BUILD_RC:-none}, ${BUILD_SECONDS:-0} s)"
+          echo "- Cache write: $CACHE_WRITE; Yocto CDN: $USE_CDN; fetch all sources: $FETCH_ALL; AWS session: $CACHE_SESSION_SECONDS s"
+          if grep -qs '^bb-limit: time limit reached' "$log" "$fetch"; then
+            echo "- Stopped at the time limit"
+          fi
+          echo "- Hash database save step: ${SAVE_OUTCOME:-not run}"
+          echo "- Image: \`$CROPS_IMAGE\`"
+          echo
+          if [ -f "$RUNNER_TEMP/pull.log" ]; then
+            grep '^cache-sync: pulled' "$RUNNER_TEMP/pull.log" | sed 's/^/    /' || true
+          fi
+          if [ -f "$log" ]; then
+            results "$log"
+          else
+            echo "    No bitbake log: the job stopped before bitbake ran."
+          fi
+          if [ -f "$fetch" ]; then
+            echo
+            echo "Fetching all sources:"
+            echo
+            results "$fetch"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"

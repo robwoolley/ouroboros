@@ -18,12 +18,12 @@
 #      parent, so a key literally named env: under with: would hide one.
 #   e. no flow-style mapping that hides a `uses:` key, e.g. `- {uses: x@main}`
 #   f. self-hosted runner labels (ouroboros-spot, ouroboros-ondemand; D26): a
-#      file other than dry-run.yml, runner-check.yml and build.yml (comments
-#      included) may not contain either label, and every runs-on: value in it must be a
+#      file other than dry-run.yml, runner-check.yml, build.yml and
+#      cache-seed.yml (comments included) may not contain either label, and every runs-on: value in it must be a
 #      literal hosted label (ubuntu-*, ubuntu-latest, macos-*, windows-*: no
 #      expression, list or self-hosted). Line-based: a guard against
-#      accidents, not an access control (D26). In DIR/runner-check.yml and
-#      DIR/build.yml a label may appear only as the whole value of runs-on:,
+#      accidents, not an access control (D26). In DIR/runner-check.yml,
+#      DIR/build.yml and DIR/cache-seed.yml a label may appear only as the whole value of runs-on:,
 #      and on: may hold workflow_dispatch and nothing else (its children
 #      indented by two). In DIR/dry-run.yml runs-on: must be exactly
 #      `${{ inputs.runner || 'ubuntu-24.04' }}` (inputs is empty on push and
@@ -152,7 +152,9 @@ check_labels() {
   local f="$1"
   local mode=other
   [[ "$f" == "$dir/dry-run.yml" ]] && mode=dry-run
-  [[ "$f" == "$dir/runner-check.yml" || "$f" == "$dir/build.yml" ]] && mode=dispatch-only
+  case "$f" in
+    "$dir/runner-check.yml" | "$dir/build.yml" | "$dir/cache-seed.yml") mode=dispatch-only ;;
+  esac
   awk -v mode="$mode" -v label_re="$label_re" -v base="${f##*/}" '
     function err(line, msg) {
       printf "::error file=%s,line=%d::%s\n", FILENAME, line, msg
@@ -169,18 +171,18 @@ check_labels() {
     }
     mode == "other" {
       if (has_label)
-        err(FNR, "self-hosted runner label outside dry-run.yml, runner-check.yml and build.yml (D26)")
+        err(FNR, "self-hosted runner label outside dry-run.yml, runner-check.yml, build.yml and cache-seed.yml (D26)")
       if (!comment && line ~ /^ *(- )?runs-on:/) {
         v = line; sub(/^ *(- )?runs-on:[ ]*/, "", v); sub(/[ ]+#.*$/, "", v)
         gsub(/^["\047]|["\047]$/, "", v)
         if (v !~ /^(ubuntu-[0-9.]+|ubuntu-latest|macos-[a-z0-9.-]+|windows-[a-z0-9.-]+)$/)
-          err(FNR, "runs-on: must be a literal GitHub-hosted label (ubuntu-*, macos-*, windows-*); no expression, list, self-hosted or ouroboros- label outside dry-run.yml, runner-check.yml and build.yml (D26)")
+          err(FNR, "runs-on: must be a literal GitHub-hosted label (ubuntu-*, macos-*, windows-*); no expression, list, self-hosted or ouroboros- label outside dry-run.yml, runner-check.yml, build.yml and cache-seed.yml (D26)")
       }
       next
     }
     comment || blank { next }
 
-    # on: block of runner-check.yml and build.yml
+    # on: block of runner-check.yml, build.yml and cache-seed.yml
     mode == "dispatch-only" && line ~ /^on:/ {
       seen_on = 1
       if (line !~ /^on:[ ]*(workflow_dispatch)?[ ]*(#.*)?$/)

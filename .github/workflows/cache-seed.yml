@@ -1,0 +1,108 @@
+# M5 (T5.2): the seed. A long build of the image that writes the cache and then
+# fetches the sources of everything in it, so that the download mirror is
+# complete even for recipes restored from sstate.
+#
+# Dispatch only, from main only; no schedule yet. It starts an instance that
+# can run for hours (costs money). D31: on-demand by default, because an
+# interrupted seed loses the hash database.
+#   gh workflow run cache-seed.yml --ref main -f pool=ondemand
+# The file name is fixed: the write role's trust policy names cache-seed.yml.
+#
+# Time budget inside timeout-minutes (480):
+#   0 to 420  copy the cache in, build, fetch all sources
+#   420       bitbake is asked to stop; running tasks get 20 minutes
+#   445       the host stops the container, if the above did not end it
+#   up to 461 upload what is left (15 minutes at most)
+#   the rest  save the hash database, logs, summary
+# The runner's watchdog stops the instance at 540 minutes.
+#
+# The host steps are in .github/actions/cache-build, shared with build.yml.
+#
+# Needs the repository secrets AWS_ROLE_WRITE and CI_BUCKET (D22), and the
+# variables CI_REGION and CROPS_IMAGE.
+
+name: cache-seed
+
+on:
+  workflow_dispatch:
+    inputs:
+      pool:
+        description: "runner pool"
+        type: choice
+        options:
+          - "ondemand"
+          - "spot"
+        default: "ondemand"
+      target:
+        description: "bitbake target"
+        default: "ros-image-core"
+      use_cdn:
+        description: "read the Yocto sstate CDN"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Two jobs because runs-on must be a literal label (check-workflows.sh). They
+# differ in the pool, the condition and the concurrency group only.
+jobs:
+  seed:
+    if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main' && inputs.pool == 'ondemand'
+    runs-on: ouroboros-ondemand
+    # One queue per Yocto release, shared with build.yml (D28). The job that
+    # the input does not select has a group of its own, so that being skipped
+    # cannot displace a pending run.
+    concurrency:
+      group: ${{ github.ref == 'refs/heads/main' && inputs.pool == 'ondemand' && 'cache-wrynose' || format('cache-skipped-{0}-ondemand', github.run_id) }}
+      cancel-in-progress: false
+    timeout-minutes: 480
+    permissions: &permissions
+      contents: read
+      id-token: write
+    env: &env
+      CROPS_IMAGE: ${{ vars.CROPS_IMAGE }}
+      CI_REGION: ${{ vars.CI_REGION }}
+      # Instance-store disk. Must not contain the checkout in GITHUB_WORKSPACE.
+      WORKDIR: /mnt/nvme/work
+      KAS_WORK_DIR: /mnt/nvme/work/build
+      CI_MIRROR_DIR: /mnt/nvme/work/ci-mirror
+      CI_OUTBOX_DIR: /mnt/nvme/work/ci-outbox
+      CI_HASHSERV_DB: /mnt/nvme/work/build/build/cache/hashserv.db
+      # Must match ci/kas/lyrical-wrynose-qemux86-64.yml.
+      ROS_DISTRO: lyrical
+      YOCTO_RELEASE: wrynose
+      KAS_MACHINE: qemux86-64
+      TARGET: ${{ inputs.target }}
+      CACHE_WRITE: "1"
+      USE_CDN: ${{ inputs.use_cdn && '1' || '0' }}
+      FETCH_ALL: "1"
+      BUILD_LIMIT_SECONDS: "25200"
+      BUILD_STOP_GRACE: "1200"
+      CACHE_SESSION_SECONDS: "3600"
+      CACHE_DRAIN_TIMEOUT: "900"
+      # The build container's name, so that a later step can stop it.
+      CROPS_NAME: ouroboros-build-${{ github.run_id }}-${{ github.run_attempt }}
+    steps: &steps
+      - name: Check out ouroboros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ouroboros
+          persist-credentials: false
+
+      - name: Build with the cache
+        uses: ./ouroboros/.github/actions/cache-build
+        with:
+          bucket: ${{ secrets.CI_BUCKET }}
+          write-role: ${{ secrets.AWS_ROLE_WRITE }}
+
+  seed-spot:
+    if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main' && inputs.pool == 'spot'
+    runs-on: ouroboros-spot
+    concurrency:
+      group: ${{ github.ref == 'refs/heads/main' && inputs.pool == 'spot' && 'cache-wrynose' || format('cache-skipped-{0}-spot', github.run_id) }}
+      cancel-in-progress: false
+    timeout-minutes: 480
+    permissions: *permissions
+    env: *env
+    steps: *steps

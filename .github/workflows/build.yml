@@ -6,10 +6,9 @@
 #   gh workflow run build.yml --ref main -f target=zlib-native -f cache_write=true
 # The file name is fixed: the write role's trust policy names build.yml.
 #
-# The runner host moves the cache (ci/scripts/cache-sync.sh, D19, D27), from
-# the checkout in GITHUB_WORKSPACE, which the container cannot change. The
-# container gets a copy under WORKDIR, no credentials and no bucket name.
-# Everything under WORKDIR is untrusted after the build step starts.
+# The host steps are in .github/actions/cache-build, shared with
+# cache-seed.yml. The build is asked to stop 180 minutes into the job, so that
+# a slow build still reports its figures (T5.7).
 #
 # Needs the repository secrets AWS_ROLE_READ, AWS_ROLE_WRITE and CI_BUCKET
 # (D22), and the variables CI_REGION and CROPS_IMAGE.
@@ -53,7 +52,7 @@ jobs:
     concurrency:
       group: ${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || format('cache-skipped-{0}', github.run_id) }}
       cancel-in-progress: false
-    timeout-minutes: 120
+    timeout-minutes: 240
     permissions:
       contents: read
       id-token: write
@@ -78,201 +77,25 @@ jobs:
       CACHE_WRITE: ${{ inputs.cache_write && '1' || '0' }}
       USE_CDN: ${{ inputs.use_cdn && '1' || '0' }}
       CACHE_SESSION_SECONDS: ${{ inputs.session_seconds }}
+      FETCH_ALL: "0"
+      # Seconds from the start: bitbake is asked to stop, then gets the grace
+      # for its running tasks. Both fit well inside timeout-minutes.
+      BUILD_LIMIT_SECONDS: "10800"
+      BUILD_STOP_GRACE: "900"
       # Leaves time for the upload inside the job timeout.
       CACHE_DRAIN_TIMEOUT: "900"
       # The build container's name, so that a later step can stop it.
       CROPS_NAME: ouroboros-build-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - name: Check configuration and inputs
-        run: |
-          die() { echo "::error::$1"; exit 2; }
-          [ "$GITHUB_REF" = refs/heads/main ] || die "This workflow runs from main only."
-          [[ "$TARGET" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*(:do_[a-z0-9_]+)?$ ]] ||
-            die "target must be a bitbake target name, optionally with a :do_task suffix."
-          [[ "$CACHE_WRITE" =~ ^[01]$ ]] || die "CACHE_WRITE must be 0 or 1."
-          [[ "$USE_CDN" =~ ^[01]$ ]] || die "USE_CDN must be 0 or 1."
-          [[ "$CACHE_SESSION_SECONDS" =~ ^(900|3600)$ ]] || die "session_seconds must be 900 or 3600."
-          [[ "$CROPS_IMAGE" == *@sha256:* ]] || die "Repository variable CROPS_IMAGE is not set or not pinned by digest."
-          [ -n "$CI_REGION" ] || die "Repository variable CI_REGION is not set."
-          # This workflow has no meta-ros inputs, so these can only come from
-          # the runner or from an edit, and either would change what is built.
-          [ -z "${META_ROS_URL:-}${META_ROS_REF:-}" ] || die "META_ROS_URL and META_ROS_REF are not supported here."
-          [ "${KAS_MACHINE:-}" = qemux86-64 ] || die "KAS_MACHINE must be qemux86-64."
-          # Before the cache is touched. build.sh checks the same again.
-          if [ "$CACHE_WRITE" = 1 ]; then
-            for name in "${!KAS_@}"; do
-              case "$name" in
-                KAS_WORK_DIR | KAS_MACHINE) ;;
-                *) die "$name is set: overrides are not allowed with cache writes on." ;;
-              esac
-            done
-          fi
-          df -h /mnt/nvme
-          nproc
-          free -g
-
       - name: Check out ouroboros
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ouroboros
           persist-credentials: false
 
-      - name: Stage ouroboros into the work directory
-        # A git checkout: kas takes the meta-ros-ci layer from it.
-        id: stage
-        run: |
-          mkdir -p "$WORKDIR"
-          rm -rf -- "${WORKDIR:?}/ouroboros"
-          cp -a "$GITHUB_WORKSPACE/ouroboros" "$WORKDIR/ouroboros"
-
-      - name: Copy the cache in
-        env:
-          CI_BUCKET: ${{ secrets.CI_BUCKET }}
-          AWS_ROLE_READ: ${{ env.CACHE_WRITE != '1' && secrets.AWS_ROLE_READ || '' }}
-          AWS_ROLE_WRITE: ${{ env.CACHE_WRITE == '1' && secrets.AWS_ROLE_WRITE || '' }}
-        run: |
-          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" pull | tee "$RUNNER_TEMP/pull.log"
-
-      - name: Restore the hash database
-        env:
-          CI_BUCKET: ${{ secrets.CI_BUCKET }}
-          AWS_ROLE_READ: ${{ env.CACHE_WRITE != '1' && secrets.AWS_ROLE_READ || '' }}
-          AWS_ROLE_WRITE: ${{ env.CACHE_WRITE == '1' && secrets.AWS_ROLE_WRITE || '' }}
-        run: |
-          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" hashserv-restore
-
-      - name: Start the upload loop
-        id: push
-        if: env.CACHE_WRITE == '1'
-        env:
-          CI_BUCKET: ${{ secrets.CI_BUCKET }}
-          AWS_ROLE_WRITE: ${{ secrets.AWS_ROLE_WRITE }}
-        run: |
-          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" push-start
-
-      - name: Build
-        id: build
-        # Shorter than the job, so that the drain still runs after a hang.
-        timeout-minutes: 90
-        run: |
-          start="$(date +%s)"
-          rc=0
-          # The build's output is untrusted: stop the runner from acting on
-          # workflow commands in it. The token is a plain shell variable, so
-          # the container never gets it. The trap resumes if this step is
-          # stopped; the newline ends any unfinished line of output first.
-          read -r token < /proc/sys/kernel/random/uuid
-          resume() { printf '\n::%s::\n' "$token"; }
-          trap resume EXIT
-          echo "::stop-commands::$token"
-          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/crops-run.sh" ouroboros/ci/scripts/build.sh || rc=$?
-          resume
-          trap - EXIT
-          # build.sh's own ::error:: line was not acted on, so say it here.
-          [ "$rc" = 0 ] || echo "::error::The build failed with exit code $rc; see the log above."
-          # hashserv-save saves only after 0 or 1, so pass the real code on.
-          {
-            echo "rc=$rc"
-            echo "seconds=$(($(date +%s) - start))"
-          } >> "$GITHUB_OUTPUT"
-          # 125 to 127: docker could not run the container (spec 3.5: setup).
-          case "$rc" in
-            125 | 126 | 127) exit 2 ;;
-            *) exit "$rc" ;;
-          esac
-
-      - name: Stop the build container
-        # A step that times out or is cancelled can kill the docker client and
-        # leave the container running, still writing to the outbox.
-        if: always()
-        run: |
-          running() { docker ps --quiet --filter "name=^${CROPS_NAME}\$"; }
-          if [ -n "$(running)" ]; then
-            echo "::warning::The build container was still running; stopping it."
-            docker stop --time 30 "$CROPS_NAME" > /dev/null || true
-            if [ -n "$(running)" ]; then
-              echo "::error::The build container could not be stopped."
-              exit 1
-            fi
-          fi
-
-      - name: Upload what is left
-        if: always() && env.CACHE_WRITE == '1' && steps.push.outcome == 'success'
-        env:
-          CI_BUCKET: ${{ secrets.CI_BUCKET }}
-          AWS_ROLE_WRITE: ${{ secrets.AWS_ROLE_WRITE }}
-        run: |
-          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" drain
-
-      - name: Save the hash database
-        id: save
-        # No exit code means the build step did not finish, so nothing is saved.
-        if: always() && env.CACHE_WRITE == '1' && steps.build.outputs.rc != ''
-        env:
-          BUILD_RC: ${{ steps.build.outputs.rc }}
-          CI_BUCKET: ${{ secrets.CI_BUCKET }}
-          AWS_ROLE_WRITE: ${{ secrets.AWS_ROLE_WRITE }}
-        run: |
-          log="$RUNNER_TEMP/save.log"
-          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" hashserv-save "$BUILD_RC" | tee "$log"
-          # hashserv-save exits 0 when it finds no database, so check that a
-          # successful build really saved one.
-          if [ "$BUILD_RC" = 0 ] && ! grep -q '^cache-sync: saved the hash database' "$log"; then
-            echo "::error::The build passed but the hash database was not saved."
-            exit 1
-          fi
-
-      - name: Collect logs
-        # Through cache-sync.sh, which follows no symlink the build may have
-        # made. upload-artifact would follow one.
-        id: collect
-        if: always() && steps.stage.outcome == 'success'
-        run: |
-          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" collect-logs "$RUNNER_TEMP/build-logs" \
-            build/ci-logs/kas-checkout.log \
-            build/ci-logs/kas-dump-resolved.yml \
-            build/ci-logs/bitbake.log \
-            build/ci-logs/local.conf \
-            build/ci-logs/bblayers.conf
-
-      - name: Upload logs
-        if: always() && steps.stage.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Build with the cache
+        uses: ./ouroboros/.github/actions/cache-build
         with:
-          name: build-logs
-          path: ${{ runner.temp }}/build-logs
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Summary
-        if: always()
-        env:
-          BUILD_RC: ${{ steps.build.outputs.rc }}
-          BUILD_SECONDS: ${{ steps.build.outputs.seconds }}
-          SAVE_OUTCOME: ${{ steps.save.outcome }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          # Reads only the host's copies, never a path under WORKDIR.
-          log="$RUNNER_TEMP/build-logs/build__ci-logs__bitbake.log"
-          {
-            echo "### Build"
-            echo
-            # The target is only shown if it has the expected form.
-            if [[ "$TARGET" =~ ^[A-Za-z0-9][A-Za-z0-9._+:-]*$ ]]; then
-              echo "- Target: \`$TARGET\`"
-            fi
-            echo "- Result: $JOB_STATUS (build exit code: ${BUILD_RC:-none}, ${BUILD_SECONDS:-0} s)"
-            echo "- Cache write: $CACHE_WRITE; Yocto CDN: $USE_CDN; AWS session: $CACHE_SESSION_SECONDS s"
-            echo "- Hash database save step: ${SAVE_OUTCOME:-not run}"
-            echo "- Image: \`$CROPS_IMAGE\`"
-            echo
-            if [ -f "$RUNNER_TEMP/pull.log" ]; then
-              grep '^cache-sync: pulled' "$RUNNER_TEMP/pull.log" | sed 's/^/    /' || true
-            fi
-            if [ -f "$log" ]; then
-              # bitbake puts "Initialising tasks..." in front of the sstate line.
-              { grep -oE '(Sstate summary|Tasks Summary):.*' "$log" || true; } | tail -n 5 | cut -c 1-300 | sed 's/^/    /'
-            else
-              echo "    No bitbake log: the job stopped before bitbake ran."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          bucket: ${{ secrets.CI_BUCKET }}
+          read-role: ${{ secrets.AWS_ROLE_READ }}
+          write-role: ${{ secrets.AWS_ROLE_WRITE }}

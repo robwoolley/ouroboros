@@ -124,7 +124,8 @@ while IFS= read -r -d '"''"' entry; do
     case "$name" in
         KAS_*|DL_DIR|SSTATE_DIR|BB_*|TARGET|META_ROS_URL|META_ROS_REF|\
         SPOT_FORCE_AFTER|SPOT_FLAG|CI|GITHUB_*|RUNNER_*|AWS_REGION|AWS_DEFAULT_REGION|\
-        CACHE_WRITE|USE_CDN|CI_MIRROR_DIR|CI_OUTBOX_DIR)
+        CACHE_WRITE|USE_CDN|CI_MIRROR_DIR|CI_OUTBOX_DIR|\
+        FETCH_ALL|BUILD_DEADLINE|BUILD_STOP_GRACE)
             env_args+=(-e "$name") ;;
     esac
 done < <(env -0)'
