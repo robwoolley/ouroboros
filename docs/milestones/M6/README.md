@@ -23,6 +23,10 @@ finished tasks, exits 75, and the retry finishes on on-demand.
 - AWS Fault Injection Service action
   `aws:ec2:send-spot-instance-interruptions` on a sandbox runner mid-build.
 
+- On interruption, drain the outbox and run `hashserv-save` before the instance
+  goes. Until then an interrupted job's database changes are lost, though its
+  uploaded objects survive.
+
 ## Planned tasks
 
 T6.1 integration in the container · T6.2 FIS experiment template ·

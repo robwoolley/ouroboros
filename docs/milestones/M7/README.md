@@ -8,6 +8,9 @@ The S3 sstate cache stays bounded without hurting the hit rate.
 
 ## Method
 
+- Compare each Yocto release's manifests only with `sstate/<release>/` (D28).
+  Manifests list paths without the release, so a wrong mapping would make every
+  object look unused.
 - `write-manifest.sh`: after a successful trusted build, list the local
   `SSTATE_DIR` (on an ephemeral runner, exactly the build's working set) and
   upload it zstd-compressed to `manifests/`.
