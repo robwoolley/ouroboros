@@ -17,7 +17,10 @@ The S3 sstate cache stays bounded without hurting the hit rate.
 - `sstate-prune.py`: keep the union of the newest 3 manifests per release,
   distro and branch plus every manifest from 30 days; delete other `sstate/`
   objects older than 14 days. Dry run by default, report to `logs/`.
-- `sstate-prune.yml` weekly, with the prune role.
+- `sstate-prune.yml` weekly, with the prune role. That role cannot write today,
+  so the report in `logs/` needs an IAM change or goes to the job summary.
+- From M5 (D32): CloudWatch build metrics and `logs/<run-id>/` in S3, with the
+  IAM changes they need.
 
 ## Planned tasks
 

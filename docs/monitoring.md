@@ -76,9 +76,9 @@ bucket are not proposed (they bill per event).
 | Tool | What it shows | Set up in |
 | --- | --- | --- |
 | GitHub job summary | For every run: image digest, layer commits, task counts; from M5 also bitbake's sstate summary (wanted, local, mirror, missed, hit %) and duration | M1 (dry run), M5 |
-| Artifacts and `logs/<run-id>/` | Cooker logs, resolved kas config, `local.conf`; buildstats from M5 (S3 `logs/` keeps 30 days) | M1 (artifacts), M5 (S3) |
-| CloudWatch dashboard `ouroboros` | Runner launches and terminations, Spot interruption notices (EventBridge), job duration, sstate hit rate and misses (custom metrics the build job puts with `put-metric-data`), bucket size and object count by prefix (S3 storage metrics, daily), Lambda errors from the runner module | M3 (runners), M5 (build metrics) |
-| CloudWatch alarms | Runner stack (M3, T3.6): see the next section. Bucket over a size threshold: M5 | M3, M5 |
+| Artifacts and `logs/<run-id>/` | Cooker logs, resolved kas config, `local.conf`; buildstats from M5 (S3 `logs/` keeps 30 days) | M1 (artifacts), M7 (S3, D32) |
+| CloudWatch dashboard `ouroboros` | Runner launches and terminations, Spot interruption notices (EventBridge), job duration, sstate hit rate and misses (custom metrics the build job puts with `put-metric-data`), bucket size and object count by prefix (S3 storage metrics, daily), Lambda errors from the runner module | M3 (runners), M7 (build metrics, D32) |
+| CloudWatch alarms | Runner stack (M3, T3.6): see the next section. Bucket over a size threshold: M7 (D32) | M3, M7 |
 | buildstats | `pybootchartgui` or `buildstats-diff` on two runs' buildstats to see where time went; Rob's `bbdash` may be able to read them | M5 |
 
 ### Runner dashboard and alarms (T3.6)
