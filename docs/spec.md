@@ -124,9 +124,11 @@ consumes it.
 - **x86-64 only:** every published `crops/poky` tag is linux/amd64. Runners
   are x86 instance-store types (m6id, r6id). Graviton waits for an arm64
   build of crops/yocto-dockerfiles; see section 8.
-- **Derived image:** `ci/container/Dockerfile`. M1 adds kas, zstd and
-  python3-websockets and refreshes the Ubuntu packages; awscli v2 arrives in
-  M2. boto3 is not needed (D27). The image goes to GHCR
+- **Derived image:** `ci/container/Dockerfile`. M1 adds kas and zstd
+  and refreshes the Ubuntu packages; awscli v2 arrives in M2. M4 takes
+  `websockets` from pip at a pinned version, because Ubuntu 22.04's package is
+  too old for bitbake's `wss://` hash-equivalence client. boto3 is not needed
+  (D27). The image goes to GHCR
   (`ghcr.io/robwoolley/ouroboros/crops-ci`), tagged with the git SHA, and is
   always used by digest; it is not mirrored to ECR (D7).
 - **User mapping:** start with `--workdir=<workdir>`. The container takes
