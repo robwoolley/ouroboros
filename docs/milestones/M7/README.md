@@ -20,7 +20,9 @@ The S3 sstate cache stays bounded without hurting the hit rate.
 - `sstate-prune.yml` weekly, with the prune role. That role cannot write today,
   so the report in `logs/` needs an IAM change or goes to the job summary.
 - From M5 (D32): CloudWatch build metrics and `logs/<run-id>/` in S3, with the
-  IAM changes they need.
+  IAM changes they need. Also the bucket size alarm.
+- The pruner must treat an object and its `.siginfo` as one, and must not let
+  manifests of small manual builds push a seed's manifest out of the keep set.
 
 ## Planned tasks
 

@@ -179,7 +179,10 @@ ouroboros/
   ci/scripts/build.sh                  the build, inside the container (M4)
   ci/scripts/check-build.sh            offline tests of the build path (M4)
   ci/scripts/crops-run.sh  dry-run.sh  bb-spot.sh  spot-watch.sh
-  ci/scripts/write-manifest.sh  sstate-prune.py                     (M7)
+  ci/scripts/write-manifest.sh         records the sstate a build used (M5)
+  ci/scripts/write-manifest.py         its helper (M5)
+  ci/scripts/check-write-manifest.py   their offline tests (M5)
+  ci/scripts/sstate-prune.py                                        (M7)
   infra/terraform/bootstrap/           budget, anomaly alerts, state bucket (M0)
   infra/terraform/storage/             cache bucket, lifecycle, gateway endpoint (M2)
   infra/terraform/iam/                 GitHub OIDC provider, roles (M2)
@@ -266,7 +269,7 @@ definitions are in `.claude/agents/`.
 | `workflows` | A6 | `.github/workflows/`, `ci/scripts/crops-run.sh`, `ci/scripts/dry-run.sh`, `ci/scripts/build.sh`, `ci/scripts/cache-sync.sh` (M4) | M1 |
 | `infra` | A1, A2, A5 | `infra/`, `scripts/aws/` | M0 |
 | `spot-resilience` | A8 | `ci/scripts/bb-spot.sh`, `ci/scripts/spot-watch.sh` | M6 |
-| `cache-ops` | A7 | `ci/scripts/write-manifest.sh`, `ci/scripts/sstate-prune.py`, `.github/workflows/sstate-prune.yml` | M7 |
+| `cache-ops` | A7 | `ci/scripts/write-manifest.sh`, `ci/scripts/sstate-prune.py`, `.github/workflows/sstate-prune.yml` | M5 (manifest), M7 |
 | `security-reviewer` | A9 | read-only; every change | M0 |
 | `verifier` | A10 | read-only; runs acceptance tests from a clean checkout | M1 |
 
