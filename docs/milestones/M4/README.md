@@ -16,7 +16,8 @@ host move the data instead:
 
 ```
 before the build   host: S3 sstate/, downloads/  ->  NVMe mirror directory
-during the build   bitbake reads: local, Yocto CDN, then file:// mirror
+during the build   sstate reads: local, Yocto CDN, then file:// mirror
+                   download reads: local, file:// mirror, then upstream
                    bitbake writes: finished object -> outbox (CACHE_WRITE=1)
                    host: outbox -> S3, in a loop
 after the build    host: last upload, then hashserv/db.sqlite.zst
