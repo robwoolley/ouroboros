@@ -88,9 +88,10 @@ step "Resolved configuration (every layer's commit)"
 kas dump --resolve-refs "$config" 2>&1 > "$LOGDIR/kas-dump-resolved.yml" | tee "$LOGDIR/kas-dump.log"
 [ "${PIPESTATUS[0]}" = 0 ] || fail 2 "kas dump failed"
 cat "$LOGDIR/kas-dump-resolved.yml"
-# Only an overridden meta-ros may follow a branch without a locked commit.
-unlocked="$(grep 'without commit' "$LOGDIR/kas-dump.log")"
-[ "$config" = "$KAS_CONFIG" ] || unlocked="$(grep -v 'repository "ros" ' <<<"$unlocked")"
+# A branch or tag with no commit, or the legacy refspec key. Only an overridden
+# meta-ros may be unlocked.
+unlocked="$(grep -e 'without commit' -e 'deprecated refspec' "$LOGDIR/kas-dump.log")"
+[ "$config" = "$KAS_CONFIG" ] || unlocked="$(grep -v 'repository "ros"[ .]' <<<"$unlocked")"
 [ -z "$unlocked" ] || fail 2 "a layer repository is not locked (ci/kas/*.lock.yml)"
 endstep
 

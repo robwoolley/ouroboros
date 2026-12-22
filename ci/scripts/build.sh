@@ -88,8 +88,9 @@ echo "::group::kas checkout"
 # reused checkout does not have yet is fetched without it.
 kas checkout "$config" 2>&1 | tee "$LOGDIR/kas-checkout.log"
 [ "${PIPESTATUS[0]}" = 0 ] || fail 2 "kas checkout failed"
-# kas warns about a repository that follows a branch or tag with no commit.
-! grep -q 'without commit' "$LOGDIR/kas-checkout.log" ||
+# kas warns about a repository that follows a branch or tag with no commit, or
+# that uses the legacy refspec key.
+! grep -q -e 'without commit' -e 'deprecated refspec' "$LOGDIR/kas-checkout.log" ||
     fail 2 "a layer repository is not locked (ci/kas/*.lock.yml)"
 echo "::endgroup::"
 
