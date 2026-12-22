@@ -1,0 +1,13 @@
+# websockets, hash-pinned. The Dockerfile installs this with --require-hashes,
+# --no-deps and --only-binary=:all:.
+#
+# bitbake needs websockets 10.0 or later on Python 3.10 to reach a ws:// or
+# wss:// hash-equivalence server; Ubuntu 22.04 packages only 9.1.
+#
+# Bumped by hand: nothing updates this file, and the weekly image rebuild does
+# not pick up new releases. Watch for websockets security advisories. To bump,
+# change the version and take the hash from
+# https://pypi.org/pypi/websockets/<version>/json for this wheel:
+# CPython 3.10, manylinux, x86_64.
+websockets==10.4 \
+    --hash=sha256:38ea7b82bfcae927eeffc55d2ffa31665dc7fec7b8dc654506b8e5a518eb4d50
