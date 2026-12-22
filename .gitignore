@@ -62,3 +62,6 @@ __pycache__/
 
 # Planning-session hand-off archive; delete after unpacking
 /protected-files.tar.gz
+
+# Claude Code subagent worktrees
+.claude/worktrees/
