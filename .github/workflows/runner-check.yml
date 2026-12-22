@@ -272,13 +272,22 @@ jobs:
       - name: Container cannot reach the metadata service
         run: |
           mkdir -p "$WORKDIR"
-          # The probe sends the real IMDSv2 token request: with hop limit 1 a
-          # TCP connect can succeed and only the reply is dropped, so a bare
-          # connect test would prove nothing. Any HTTP answer counts as reachable;
-          # only a timeout or a refused connection counts as blocked. The script
-          # prints a word only when python3 ran inside the container.
+          # Two probes in one container run. The control checks that outbound
+          # HTTPS works there; "blocked" proves nothing without it (a container
+          # with no network at all would also be "blocked"). The metadata probe
+          # sends the real IMDSv2 token request: with hop limit 1 a TCP connect
+          # can succeed and only the reply is dropped, so a bare connect test
+          # would prove nothing. Any HTTP answer counts as reachable; only a
+          # timeout or a refused connection counts as blocked. Words are printed
+          # only when python3 ran inside the container.
           cat > "$WORKDIR/imds-probe.py" <<'PY'
           import urllib.request, urllib.error
+          try:
+              urllib.request.urlopen(
+                  urllib.request.Request("https://github.com/", method="HEAD"), timeout=10)
+              print("control ok")
+          except Exception:
+              print("control failed")
           req = urllib.request.Request(
               "http://169.254.169.254/latest/api/token",
               method="PUT",
@@ -296,8 +305,13 @@ jobs:
           out="$(ci/scripts/crops-run.sh python3 imds-probe.py 2>/dev/null)" || rc=$?
           rm -f "$WORKDIR/imds-probe.py"
           out="${out//$'\r'/}"
-          if [ "$rc" -ne 0 ] || [ "$(tail -n 1 <<<"$out")" != "blocked" ]; then
-            echo "::error::The container could reach the metadata service, or the probe did not run (exit code $rc)."
+          if [ "$rc" -ne 0 ] || ! grep -qx 'control ok' <<<"$out"; then
+            echo "::error::The container has no outbound HTTPS (or the probe did not run), so the metadata result proves nothing (exit code $rc)."
+            exit 1
+          fi
+          echo "container internet: ok"
+          if [ "$(tail -n 1 <<<"$out")" != "blocked" ]; then
+            echo "::error::The container could reach the metadata service."
             exit 1
           fi
           echo "container imds: blocked"
