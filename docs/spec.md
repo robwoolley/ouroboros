@@ -176,6 +176,7 @@ ouroboros/
   ci/scripts/cache-sync.py             its file and database helper (M4)
   ci/scripts/check-cache-sync.py       their offline tests (M4)
   ci/scripts/build.sh                  the build, inside the container (M4)
+  ci/scripts/check-build.sh            offline tests of the build path (M4)
   ci/scripts/crops-run.sh  dry-run.sh  bb-spot.sh  spot-watch.sh
   ci/scripts/write-manifest.sh  sstate-prune.py                     (M7)
   infra/terraform/bootstrap/           budget, anomaly alerts, state bucket (M0)

@@ -10,7 +10,8 @@ Generative Tools in Contributions](https://github.com/openrobotics/osrf-policies
 | Tool | Provider | Model | Used for |
 | --- | --- | --- | --- |
 | Claude | Anthropic | Claude Opus 5.5 (`claude-opus-5-5`) | The initial planning session and earlier design work: specification, decisions, milestone and task documents, the Spot-interruption scripts, and the first drafts of the other scripts, workflows and Terraform/OpenTofu files |
-| Claude Code | Anthropic | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | Orchestration and building from M0 task T0.4 onward, including the subagents in `.claude/agents/` |
+| Claude Code | Anthropic | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | Orchestration and building from M0 task T0.4 through M3, including the subagents in `.claude/agents/` |
+| Claude Code | Anthropic | Claude Sonnet 5.6 (`claude-sonnet-5-6`) | Orchestration and building from M4 planning onward, including the subagents |
 
 Subagents use the model their definition names, or the session's model if it
 names none. Any commit that includes their work carries the same trailer.
