@@ -1,6 +1,6 @@
 # M5: ros-image-core cold seed and warm rebuild
 
-Status: todo · Gate: T04, T05, T06, T08
+Status: in_progress · Gate: T04, T05, T06, T08
 
 ## Objective
 
@@ -64,7 +64,7 @@ holds the M4 test objects. Deleting them needs Rob's OK at that point.
 
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
-| T5.1 Lock every layer | container-build | todo | [T5.1](T5.1-lock-layers.md) |
+| T5.1 Lock every layer | container-build, workflows | in progress | [T5.1](T5.1-lock-layers.md) |
 | T5.2 Seed workflow and full fetch | workflows | todo | [T5.2](T5.2-seed-workflow.md) |
 | T5.3 Build accounting in the job summary | workflows, container-build | todo | [T5.3](T5.3-build-accounting.md) |
 | T5.4 Minimal manifest | cache-ops, workflows | todo | [T5.4](T5.4-manifest.md) |

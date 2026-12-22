@@ -169,6 +169,7 @@ ouroboros/
   .github/workflows/sstate-prune.yml   weekly prune
   ci/container/Dockerfile              FROM crops/poky@sha256:...
   ci/kas/lyrical-wrynose-qemux86-64.yml  includes the meta-ros build branch config
+  ci/kas/lyrical-wrynose-qemux86-64.lock.yml  commits of the unpinned layers (M5, D33)
   ci/kas/mirrors.yml mirror-cdn.yml    local mirror + hashserv, Yocto CDN (M4)
   ci/kas/cache-write.yml               adds mirror_updates, trusted only (M4)
   ci/layers/meta-ros-ci/               mirror_updates.bbclass, file:// only (M4)
