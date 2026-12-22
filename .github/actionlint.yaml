@@ -1,0 +1,8 @@
+# actionlint configuration (found automatically at .github/actionlint.yaml).
+# Declares the self-hosted runner labels of the Spot pools (T3.3) so that
+# actionlint accepts them in runs-on. Only dry-run.yml and runner-check.yml may
+# use them; ci/scripts/check-workflows.sh enforces that (D26).
+self-hosted-runner:
+  labels:
+    - ouroboros-spot
+    - ouroboros-ondemand
