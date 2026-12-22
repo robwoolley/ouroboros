@@ -40,7 +40,7 @@
      ]},
     {"id": "M4", "title": "Cache plumbing", "status": "in_progress",
      "tasks": [
-       {"id": "T4.1", "title": "Mirrors fragment", "status": "todo"},
+       {"id": "T4.1", "title": "Mirrors fragment", "status": "in_progress"},
        {"id": "T4.2", "title": "meta-ros-ci layer", "status": "todo"},
        {"id": "T4.3", "title": "Cache-write fragment", "status": "todo"},
        {"id": "T4.4", "title": "Host cache sync and hashserv save/restore", "status": "in_progress"},
