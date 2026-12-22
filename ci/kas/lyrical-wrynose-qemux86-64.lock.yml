@@ -1,0 +1,20 @@
+header:
+  version: 14
+overrides:
+  repos:
+    clang:
+      commit: ef0d22f21910a0c30c967eeb17d8f209806e2d81
+    clang-revival:
+      commit: c77a3e726fe1e8f34fb8c6c5700babd6ed5d144d
+    ros:
+      commit: 69ba3cc8ce7e06c3605492fee456e2673594bf3f
+    realsense:
+      commit: 46aa4079e82ff9a5d4ca32e2b72c6d3477458050
+    python-ai:
+      commit: a1b7b49ae54bb64cb3516465876d38a1e2f75b2d
+    virtualization:
+      commit: 1ee467f53b170aa6a86283942c31885af15c3bb6
+    zenoh:
+      commit: 645964ddba8d3c5bfc5d8a1ae98020f647d49f54
+    qt6:
+      commit: ec98b3ab1c8deeab9412ef6cbfd55729dc567b01
