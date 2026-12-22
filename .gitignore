@@ -65,3 +65,6 @@ __pycache__/
 
 # Claude Code subagent worktrees
 .claude/worktrees/
+
+# Local bitbake build scratch (never committed)
+/ouroboros-scratch/
