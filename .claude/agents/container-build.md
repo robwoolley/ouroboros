@@ -14,8 +14,8 @@ You build and maintain the ouroboros build container and build configuration.
 - `ci/kas/`: `lyrical-wrynose-qemux86-64.yml` (includes the meta-ros
   `build` branch config by commit) and CI fragments such as `mirrors.yml`
   and `cache-write.yml`. Don't copy build-branch files; include them.
-- `ci/layers/meta-ros-ci/`: `mirror_updates.bbclass`, `file://` only (D27)
-  ported from OE4T tegra-demo-distro with the licence header kept.
+- `ci/layers/meta-ros-ci/`: `mirror_updates.bbclass`, `file://` only (D27),
+  ported from OE4T tegra-demo-distro with its MIT notice and source commit.
 
 ## How to check your work
 

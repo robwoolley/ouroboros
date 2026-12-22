@@ -99,7 +99,7 @@ flowchart LR
 
 Read order on every build: local NVMe, then the Yocto CDN, then the private
 S3 bucket's contents, which the runner host copies to local disk before the
-build (D27). In phase 1, hashes come from a per-job hashserv
+build (D27). For downloads our copy is tried before the upstream site. In phase 1, hashes come from a per-job hashserv
 (`BB_HASHSERVE = "auto"`) whose SQLite database is restored from and saved to
 S3, with Yocto's server as upstream; an always-on server comes later (A5).
 Only trusted jobs write: in pushes to main and the seed job, the host uploads
@@ -161,15 +161,16 @@ ouroboros/
   .github/workflows/checks.yml         secret scan + lint, every push and PR
   .github/workflows/container.yml      build the CROPS-derived image (weekly)
   .github/workflows/dry-run.yml        M1: kas checkout + bitbake --dry-run
-  .github/workflows/build.yml          M5: real build (writes only when trusted)
+  .github/workflows/build.yml          M4: skeleton; M5: real build (writes only when trusted)
   .github/workflows/cache-seed.yml     weekly seed (cache writes)
   .github/workflows/sstate-prune.yml   weekly prune
   ci/container/Dockerfile              FROM crops/poky@sha256:...
   ci/kas/lyrical-wrynose-qemux86-64.yml  includes the meta-ros build branch config
-  ci/kas/mirrors.yml                   Yocto mirror + S3 + hashserv   (M4)
+  ci/kas/mirrors.yml mirror-cdn.yml    local mirror + hashserv, Yocto CDN (M4)
   ci/kas/cache-write.yml               adds mirror_updates, trusted only (M4)
   ci/layers/meta-ros-ci/               mirror_updates.bbclass, file:// only (M4)
   ci/scripts/cache-sync.sh             host-side S3 copy in and upload (M4)
+  ci/scripts/build.sh                  the build, inside the container (M4)
   ci/scripts/crops-run.sh  dry-run.sh  bb-spot.sh  spot-watch.sh
   ci/scripts/write-manifest.sh  sstate-prune.py                     (M7)
   infra/terraform/bootstrap/           budget, anomaly alerts, state bucket (M0)
@@ -203,7 +204,9 @@ ouroboros/
 | `CI_BUCKET` | repo secret (M2, D22) | set from Terraform output | S3 bucket name; never written into git; a secret so logs mask it |
 | `CI_REGION` | repo variable (M2) | the M0 region | AWS region |
 | `AWS_ROLE_READ` / `AWS_ROLE_WRITE` | repo secrets (M2, D22) | from Terraform output | role ARNs (they embed the account ID); never written into git; secrets so logs mask them |
-| `CACHE_WRITE` | workflow | `1` on pushes to main and the seed job, `0` on every pull request | adds `cache-write.yml` |
+| `CACHE_WRITE` | workflow | `1` on pushes to main, the seed job, and a manual `build.yml` run on main that asks for it; `0` on every pull request | adds `cache-write.yml` and allows the host upload |
+| `CI_MIRROR_DIR` | workflow (M4) | under `WORKDIR` | local copy of the S3 cache, read by bitbake |
+| `CI_OUTBOX_DIR` | workflow (M4) | under `WORKDIR` | finished objects waiting for the host upload |
 | `HASHSERV_URL` | repo variable | `auto` in phase 1 | hash-equivalence server |
 | `SPOT_FORCE_AFTER` | workflow | `90` | seconds before a forced stop |
 
@@ -246,7 +249,7 @@ definitions are in `.claude/agents/`.
 | --- | --- | --- | --- |
 | Orchestrator (main session) | A0 | `docs/spec.md`, `docs/decisions.md`, `docs/status.json`, milestone READMEs, `CLAUDE.md` | M0 |
 | `container-build` | A3, A4 | `ci/container/`, `ci/kas/`, `ci/layers/` | M1 |
-| `workflows` | A6 | `.github/workflows/`, `ci/scripts/crops-run.sh`, `ci/scripts/dry-run.sh` | M1 |
+| `workflows` | A6 | `.github/workflows/`, `ci/scripts/crops-run.sh`, `ci/scripts/dry-run.sh`, `ci/scripts/build.sh`, `ci/scripts/cache-sync.sh` (M4) | M1 |
 | `infra` | A1, A2, A5 | `infra/`, `scripts/aws/` | M0 |
 | `spot-resilience` | A8 | `ci/scripts/bb-spot.sh`, `ci/scripts/spot-watch.sh` | M6 |
 | `cache-ops` | A7 | `ci/scripts/write-manifest.sh`, `ci/scripts/sstate-prune.py`, `.github/workflows/sstate-prune.yml` | M7 |
