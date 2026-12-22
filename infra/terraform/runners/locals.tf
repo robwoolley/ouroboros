@@ -44,9 +44,15 @@ locals {
 
   # Real AMI: by id when given, else the newest one in this account carrying
   # the tags the Packer template sets. Placeholder (plan only): see ami.tf.
+  # The module merges its own default filter (name = Amazon Linux 2023) UNDER
+  # this one, so a filter without "name" matches nothing. Always set name; "*"
+  # because the tags are the selector (the first Packer build produced an AMI
+  # whose name is not the intended "<prefix>runner-<date>-<time>").
   runner_ami_filter = var.ami_id != null ? {
+    name       = ["*"]
     "image-id" = [var.ami_id]
     } : {
+    name          = ["*"]
     state         = ["available"]
     "tag:project" = ["ouroboros"]
     "tag:env"     = [terraform.workspace]
