@@ -22,6 +22,15 @@ builds write back after every task.
   it after trusted builds, jobs serialized in a concurrency group.
 - boto3 in the image.
 
+## Carried over from M3
+
+Jobs beyond a pool's cap are dropped, not queued: the scale-up Lambda rejects
+the message at the cap, the queue retries it 3 times with a 30 s visibility
+timeout, and then it goes to the dead-letter queue while the job stays queued
+with no runner. Before a build matrix wider than the pool exists (T4.5), decide
+between the module's job-retry setting and a longer visibility timeout with more
+receives. A build workflow must not assume excess jobs wait.
+
 ## Planned tasks
 
 T4.1 mirrors fragment · T4.2 meta-ros-ci layer · T4.3 cache-write fragment ·
