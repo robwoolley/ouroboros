@@ -84,7 +84,7 @@ must not assume excess jobs wait.
 | T4.2 meta-ros-ci layer | container-build | done | [T4.2](T4.2-meta-ros-ci-layer.md) |
 | T4.3 Cache-write fragment | container-build | done | [T4.3](T4.3-cache-write-fragment.md) |
 | T4.4 Host cache sync and hashserv save/restore | workflows | in progress | [T4.4](T4.4-host-cache-sync.md) |
-| T4.5 Build workflow skeleton | workflows | todo | [T4.5](T4.5-build-workflow.md) |
+| T4.5 Build workflow skeleton | workflows | in progress | [T4.5](T4.5-build-workflow.md) |
 | T4.6 Verify M4 | verifier | todo | [T4.6](T4.6-verify.md) |
 
 Order: T4.1 and T4.2 in parallel; T4.3 after T4.2; T4.4 can start with them;
