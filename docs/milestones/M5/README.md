@@ -27,13 +27,20 @@ Four things found in M4 shape the plan:
   fetches everything with `bitbake --runall=fetch` (T5.2).
 - **A seed runs for hours.** It gets its own workflow with a 480-minute limit
   (T5.2). Login renewal is proven only over about 20 minutes.
+- **A timed-out step saves no hash database.** The seed must stop bitbake
+  cleanly before any step limit (T5.2).
 - **Interruption handling is M6.** A reclaimed Spot instance keeps what was
   already uploaded but loses the hash database. The proposal is to run the cold
   seed on the on-demand pool (D31).
 
 Order: T5.1 first; T5.2 to T5.5 in parallel after it; then the paid runs T5.6
-and T5.7; T5.8 last. T5.1 to T5.5 cost nothing beyond ordinary pull-request
-checks. Each paid run needs Rob's OK.
+and T5.7; T5.8 last. Writing T5.1 to T5.5 costs nothing beyond pull-request
+checks. Each paid run needs Rob's OK. Before the seed:
+
+1. Short Spot runs to check T5.3, T5.4 and T5.5 after they merge.
+2. A short on-demand run: that pool has never been used (M3).
+3. A cheap renewal test over more than an hour, so that a failure does not
+   first show in the seed.
 
 Not in M5: Spot interruption handling and automatic retry (M6); pruning (M7);
 a build matrix, so jobs beyond the runner cap being dropped does not yet bite;
@@ -42,8 +49,9 @@ seed. CloudWatch build metrics and `logs/<run-id>/` in S3 are proposed to move
 later (D32).
 
 Cost, a guess until measured: a cold seed of 2 to 6 hours on on-demand is a few
-dollars; warm builds on Spot are under a dollar each. The budget is $100 a
-month, with a few dollars spent so far in December.
+dollars, with a ceiling of about $9 an attempt at the watchdog limit; warm
+builds on Spot are under a dollar each. The budget is $100 a month; it showed
+$2.43 spent at the last reading during M4.
 
 ## Decisions needed
 
