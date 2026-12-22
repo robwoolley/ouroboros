@@ -174,7 +174,9 @@ ouroboros/
   ci/kas/lyrical-wrynose-qemux86-64.lock.yml  commits of the unpinned layers (M5, D33)
   ci/kas/mirrors.yml mirror-cdn.yml    local mirror + hashserv, Yocto CDN (M4)
   ci/kas/cache-write.yml               adds mirror_updates, trusted only (M4)
-  ci/layers/meta-ros-ci/               mirror_updates.bbclass, file:// only (M4)
+  ci/kas/fetch-mirror-only.yml         fetch with only our download mirror, for T08 (M5)
+  ci/layers/meta-ros-ci/               mirror_updates.bbclass, file:// only (M4);
+                                       ci_accounting.bbclass, sstate-accounting.py (M5)
   ci/scripts/cache-sync.sh             host-side S3 copy in and upload (M4)
   ci/scripts/cache-sync.py             its file and database helper (M4)
   ci/scripts/check-cache-sync.py       their offline tests (M4)
