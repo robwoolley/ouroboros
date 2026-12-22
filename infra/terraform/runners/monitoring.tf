@@ -28,7 +28,7 @@ locals {
 
   # A runner is killed by the AMI's watchdog after 540 minutes. Something
   # running without a gap for longer than this is stuck or the watchdog failed.
-  long_running_hours = 10
+  long_running_hours = 12
 
   # Names built by the module (verified in 8.1.2 source): queue
   # "<prefix>-<pool>-queued-builds", DLQ "<prefix>-<pool>-queued-builds_dead_letter".
@@ -70,7 +70,13 @@ data "aws_iam_policy_document" "alarms_topic" {
     condition {
       test     = "ArnLike"
       variable = "aws:SourceArn"
-      values   = ["arn:${local.part}:cloudwatch:${var.region}:${local.acct}:alarm:${local.prefix}*"]
+      # Not "<prefix>*": the prod prefix "ouroboros-" would also match sandbox
+      # alarms ("ouroboros-sandbox-..."). Every alarm name here continues with a
+      # pool name or "launches-per-day", which the sandbox prefix cannot match.
+      values = concat(
+        [for p in local.pools : "arn:${local.part}:cloudwatch:${var.region}:${local.acct}:alarm:${local.prefix}${p}-*"],
+        ["arn:${local.part}:cloudwatch:${var.region}:${local.acct}:alarm:${local.prefix}launches-per-day"],
+      )
     }
   }
 
@@ -204,15 +210,17 @@ resource "aws_cloudwatch_metric_alarm" "over_cap" {
 }
 
 # Instances running without a gap for longer than the watchdog allows (540
-# minutes): ten consecutive hours in which the lowest sampled vCPU count was
-# above zero. This cannot see one instance's age (EC2 publishes none), so
+# minutes): twelve consecutive hourly buckets in which the lowest sampled vCPU
+# count was above zero. Hourly buckets mean 12 of them span about 11 hours of
+# continuous presence (the first and last may be partial), so a seed build near
+# its 480-minute timeout or a watchdog stop at 540 minutes does not trip it. This cannot see one instance's age (EC2 publishes none), so
 # overlapping back-to-back jobs on a busy day also trip it; read it as "the pool
-# has not been empty for 10 hours", then check the instances' launch times.
+# has not been empty for about 11 hours", then check the instances' launch times.
 resource "aws_cloudwatch_metric_alarm" "long_running" {
   for_each = local.pool_monitor
 
   alarm_name          = "${local.prefix}${each.key}-running-too-long"
-  alarm_description   = "The ${each.key} pool has had a running instance for ${local.long_running_hours} hours without a gap: the watchdog may have failed. Check launch times with aws ec2 describe-instances."
+  alarm_description   = "The ${each.key} pool has had a running instance for about 11 hours (${local.long_running_hours} hourly checks) without a gap: the watchdog may have failed. Check launch times with aws ec2 describe-instances."
   namespace           = "AWS/Usage"
   metric_name         = "ResourceCount"
   dimensions          = { Type = "Resource", Resource = "vCPU", Service = "EC2", Class = each.value.usage_class }

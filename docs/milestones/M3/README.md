@@ -56,7 +56,7 @@ builds and an on-demand pool for retries, scaling to zero when idle.
 | T3.3 Runner module: Spot and on-demand pools | infra | in progress | [T3.3](T3.3-runner-module.md) |
 | T3.4 Container on the bridge network (D24) | workflows | done | [T3.4](T3.4-bridge-network.md) |
 | T3.5 Move the dry run to ouroboros-spot | workflows | done | [T3.5](T3.5-dry-run-on-spot.md) |
-| T3.6 Dashboard and alarms | infra | drafted | [T3.6](T3.6-dashboard-alarms.md) |
+| T3.6 Dashboard and alarms | infra | written; not applied | [T3.6](T3.6-dashboard-alarms.md) |
 | T3.7 Verify M3 | verifier | todo | [T3.7](T3.7-verify.md) |
 
 Order: T3.4 first (it needs no AWS and works on hosted runners); T3.1 and T3.2
