@@ -230,7 +230,8 @@ jobs:
               grep '^cache-sync: pulled' "$RUNNER_TEMP/pull.log" | sed 's/^/    /' || true
             fi
             if [ -f "$log" ]; then
-              { grep -E '^(NOTE: )?(Sstate summary|Tasks Summary)' "$log" || true; } | tail -n 5 | cut -c 1-300 | sed 's/^/    /'
+              # bitbake puts "Initialising tasks..." in front of the sstate line.
+              { grep -oE '(Sstate summary|Tasks Summary):.*' "$log" || true; } | tail -n 5 | cut -c 1-300 | sed 's/^/    /'
             else
               echo "    No bitbake log: the job stopped before bitbake ran."
             fi
