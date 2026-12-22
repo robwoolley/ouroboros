@@ -33,9 +33,9 @@ def load_cache_sync():
 
 cs = load_cache_sync()
 
-# bitbake's fetch stamps and locks, and the markers of mirror_updates.bbclass.
+# bitbake's fetch stamps and locks, and the markers of the meta-ros-ci classes.
 # They are beside the objects and are never in the cache.
-SKIP_SUFFIXES = cs.SKIP_SUFFIXES + (".done", ".reused")
+SKIP_SUFFIXES = cs.SKIP_SUFFIXES + (".done", ".reused", ".layer")
 OBJECT_PREFIX = "sstate:"
 # No "/": it would add a level to the key.
 BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")

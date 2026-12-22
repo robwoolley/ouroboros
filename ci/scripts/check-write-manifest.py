@@ -137,6 +137,7 @@ class ManifestTest(unittest.TestCase):
         mirror = self.put(old, os.path.join(self.work, "ci-mirror", "sstate"))
         self.link(old, mirror)
         for extra in (new + ".done", new + ".reused", old + ".done", new + ".lock",
+                      new + ".layer", old + ".layer",
                       "universal/.tmp-abc", "universal/ab/cd/fetch.done"):
             self.put(extra)
         code, output = self.run_script()
