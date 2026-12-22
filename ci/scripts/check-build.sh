@@ -34,6 +34,7 @@ case "$1" in
         [ -z "${STUB_LEGACY:-}" ] || echo 'Using deprecated refspec for repository "x". You should migrate.'
         exit "${STUB_CHECKOUT_RC:-0}" ;;
     shell)
+        sleep "${STUB_BUILD_SECONDS:-0}"
         case "$4" in
             *--runall=fetch*) rc="${STUB_FETCH_RC:-0}"; hit="${STUB_FETCH_LIMIT:-}" ;;
             *) rc="${STUB_BITBAKE_RC:-0}"; hit="${STUB_LIMIT:-}" ;;
@@ -126,6 +127,12 @@ done
 check "forced to stop and killed is 2" run 2 BUILD_DEADLINE="$later" STUB_LIMIT=1 STUB_BITBAKE_RC=137
 check "the fetch stopped at the limit is 1" run 1 BUILD_DEADLINE="$later" FETCH_ALL=1 STUB_FETCH_LIMIT=1
 check "an old flag does not fail the next build" run 0
+check "the limit passing as the build succeeds is 1, not 2" \
+    run 1 FETCH_ALL=1 BUILD_DEADLINE="$(($(date +%s) + 2))" STUB_BUILD_SECONDS=3
+check "no fetch pass then" not_logged 'runall'
+check "it is reported in fetch.log" grep -q '^bb-limit: time limit reached' "$work/build/ci-logs/fetch.log"
+check "no fetch with under a minute left" run 1 FETCH_ALL=1 BUILD_DEADLINE="$(($(date +%s) + 30))"
+check "no fetch pass with so little time" not_logged 'runall'
 check "a deadline already past is 2" run 2 BUILD_DEADLINE=1
 check "no bitbake then" not_logged 'bitbake'
 for bad in FETCH_ALL=2 BUILD_DEADLINE=soon 'BUILD_DEADLINE=1;id' BUILD_STOP_GRACE=x; do
@@ -343,6 +350,22 @@ sleep "${STUB_SECONDS:-0}"
 exit "${STUB_RC:-0}"
 STUB
 chmod +x "$tmp/ws/ouroboros/ci/scripts/crops-run.sh"
+step "Pull the build image" > "$tmp/pull.sh"
+check "the pull step was found" test -s "$tmp/pull.sh"
+# pull_step <expected exit> <docker stub body>
+pull_step() {
+    local rc=0
+    printf '#!/bin/sh\necho "$*" > "%s"\n%s\n' "$tmp/pull.args" "$2" > "$tmp/bin/docker"
+    env -i PATH="$tmp/bin:$PATH" CROPS_IMAGE=stub@sha256:0 IMAGE_PULL_TIMEOUT=1 \
+        bash --noprofile --norc -eo pipefail "$tmp/pull.sh" > /dev/null 2>&1 || rc=$?
+    [[ "$rc" == "$1" ]]
+}
+check "the pull step passes" pull_step 0 'exit 0'
+check "it pulls the pinned image" grep -q -x -F 'pull --quiet stub@sha256:0' "$tmp/pull.args"
+check "a failed pull is 2" pull_step 2 'exit 1'
+started=$SECONDS
+check "a hung pull is 2" pull_step 2 'exec sleep 30'
+check "and is ended by the limit" test "$((SECONDS - started))" -lt 20
 step "Build" > "$tmp/build-step.sh"
 printf '#!/bin/sh\necho "$*" >> "%s"\n' "$tmp/backstop.log" > "$tmp/bin/docker"
 build_step() { # build_step <container exit> <expected step exit>
@@ -406,6 +429,8 @@ check "that container, by name, is stopped" docker_stopped
 check "only that name is looked for" grep -q -x -F 'ps --quiet --filter name=^ouroboros-build-1-1$' "$tmp/docker.log"
 check "stop step fails if it stays up" stop_step 1 1 STUB_STUCK=1
 line_of() { grep -n -x -F -e "    - name: $1" "$action" | cut -d: -f1; }
+check "the image is pulled before the build" \
+    test "$(line_of "Pull the build image")" -lt "$(line_of "Build")"
 check "the container is stopped before the drain" \
     test "$(line_of "Stop the build container")" -lt "$(line_of "Upload what is left")"
 
@@ -450,6 +475,32 @@ check "cache-seed.yml: no push trigger" guard 1 cache-seed.yml "$dispatch"$'\n  
 # shellcheck disable=SC2016  # literal workflow expression
 check "cache-seed.yml: no expression in runs-on" guard 1 cache-seed.yml "$dispatch" '${{ inputs.pool }}'
 check "cache-seed.yml: no alias in runs-on" guard 1 cache-seed.yml "$dispatch" '*pool'
+
+# Anchors and tags must not hide run:, uses: or env: from the guard.
+# steps <expected exit> <steps block>
+steps() {
+    cases=$((cases + 1))
+    local wf="$tmp/case$cases/workflows" rc=0
+    mkdir -p "$wf"
+    printf 'name: t\non:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n%s\n' "$2" > "$wf/t.yml"
+    "$scripts/check-workflows.sh" "$wf" > /dev/null 2>&1 || rc=$?
+    [[ "$rc" == "$1" ]]
+}
+# shellcheck disable=SC2016  # literal workflow expressions
+{
+    check "an anchored block run is scanned" steps 1 $'      - run: &x |\n          echo ${{ inputs.a }}'
+    check "a tagged block run is scanned" steps 1 $'      - run: !!str |\n          echo ${{ inputs.a }}'
+    check "an anchored inline run is scanned" steps 1 '      - run: &x echo ${{ inputs.a }}'
+    check "an anchor before the key too" steps 1 $'      - &x run: |\n          echo ${{ inputs.a }}'
+    check "no run value on a later line after an anchor" steps 1 $'      - run: &x\n          |\n          echo hi'
+    check "no alias as run" steps 1 $'      - env:\n          A: &x |\n            ${{ inputs.a }}\n        run: *x'
+    check "a clean anchored run passes" steps 0 $'      - run: &x |\n          echo hi'
+    check "an anchored env block is still exempt" steps 0 $'      - env: &e\n          A: |\n            ${{ inputs.a }}\n        run: echo hi'
+}
+pin=0123456789012345678901234567890123456789
+check "an anchored unpinned uses is caught" steps 1 '      - uses: &x a/b@main'
+check "an anchored checkout still needs persist-credentials" steps 1 "      - uses: &x actions/checkout@$pin"
+check "an anchored pinned uses passes" steps 0 "      - uses: &x a/b@$pin"
 check "another file may not" guard 1 other.yml "$dispatch" ouroboros-spot
 check "no push trigger" guard 1 build.yml "$dispatch"$'\n  push:' ouroboros-spot
 check "no pull_request trigger" guard 1 build.yml "$dispatch"$'\n  pull_request:' ouroboros-spot
