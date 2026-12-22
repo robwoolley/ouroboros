@@ -17,6 +17,16 @@
 #      deeper than a line whose key is `env:` is skipped, whatever its
 #      parent, so a key literally named env: under with: would hide one.
 #   e. no flow-style mapping that hides a `uses:` key, e.g. `- {uses: x@main}`
+#   f. self-hosted runner labels (ouroboros-spot, ouroboros-ondemand; D26): a
+#      file other than dry-run.yml and runner-check.yml (comments included) may
+#      not contain either label, and its runs-on: lines may not name any
+#      ouroboros- label. In DIR/runner-check.yml the label may appear only as
+#      the whole value of runs-on:, and on: may hold workflow_dispatch and
+#      nothing else. In DIR/dry-run.yml runs-on: must be exactly
+#      `${{ inputs.runner || 'ubuntu-24.04' }}` (inputs is empty on push and
+#      pull_request, so those stay hosted), and every other line that names a
+#      label must be an entry of the `options:` list or mention `inputs.runner`.
+#      Matching is by path, so a composite action named dry-run.yml is not exempt.
 #
 # Remaining limits: this is a line-based awk scan, not a YAML parser. It
 # relies on yamllint (braces: forbid non-empty, indentation, quoting) to keep
@@ -132,9 +142,91 @@ scan() {
   ' "$1"
 }
 
+# (f) self-hosted runner labels. Line-based, like scan(); see the header.
+label_re='ouroboros-(spot|ondemand)'
+
+check_labels() {
+  local f="$1"
+  local mode=other
+  [[ "$f" == "$dir/dry-run.yml" ]] && mode=dry-run
+  [[ "$f" == "$dir/runner-check.yml" ]] && mode=runner-check
+  awk -v mode="$mode" -v label_re="$label_re" '
+    function err(line, msg) {
+      printf "::error file=%s,line=%d::%s\n", FILENAME, line, msg
+      bad = 1
+    }
+    function indent_of(s) { match(s, /^ */); return RLENGTH }
+    {
+      sub(/\r$/, "")
+      line = $0
+      ind = indent_of(line)
+      blank = (line ~ /^[[:space:]]*$/)
+      comment = (line ~ /^[[:space:]]*#/)
+      has_label = (line ~ label_re)
+    }
+    mode == "other" {
+      if (has_label)
+        err(FNR, "self-hosted runner label outside dry-run.yml and runner-check.yml (D26)")
+      else if (!comment && line ~ /^ *(- )?runs-on:/ && line ~ /ouroboros-/)
+        err(FNR, "runs-on: names an ouroboros- runner label outside dry-run.yml and runner-check.yml (D26)")
+      next
+    }
+    comment || blank { next }
+
+    # on: block of runner-check.yml
+    mode == "runner-check" && line ~ /^on:/ {
+      seen_on = 1
+      if (line !~ /^on:[ ]*(workflow_dispatch)?[ ]*(#.*)?$/)
+        err(FNR, "on: must be exactly workflow_dispatch in runner-check.yml (D26)")
+      in_on = 1; next
+    }
+    mode == "runner-check" && in_on {
+      if (ind == 0) { in_on = 0 }
+      else {
+        if (ind == 2 && line !~ /^  workflow_dispatch:[ ]*(#.*)?$/)
+          err(FNR, "runner-check.yml may only be triggered by workflow_dispatch (D26)")
+        next
+      }
+    }
+
+    line ~ /^ *(- )?runs-on:/ {
+      v = line; sub(/^ *(- )?runs-on:[ ]*/, "", v); sub(/[ ]+#.*$/, "", v)
+      n_runs_on++
+      if (mode == "runner-check" && v !~ ("^" label_re "$"))
+        err(FNR, "runs-on: in runner-check.yml must be exactly a single ouroboros-spot or ouroboros-ondemand label")
+      if (mode == "dry-run" && v != "${{ inputs.runner || \047ubuntu-24.04\047 }}")
+        err(FNR, "runs-on: in dry-run.yml must be exactly ${{ inputs.runner || \047ubuntu-24.04\047 }}")
+      next
+    }
+
+    mode == "dry-run" {
+      # Track an options: list (the choice values of the runner input).
+      if (line ~ /^ *options:[ ]*(#.*)?$/) { in_opts = 1; opts_ind = ind; next }
+      if (in_opts && !(ind > opts_ind)) in_opts = 0
+      if (has_label) {
+        if (in_opts && line ~ ("^ *- " label_re "[ ]*(#.*)?$")) next
+        if (line ~ /inputs\.runner/) next
+        err(FNR, "runner label used outside the runner choice options and inputs.runner expressions in dry-run.yml (D26)")
+      }
+      next
+    }
+
+    mode == "runner-check" && has_label && line !~ /^ *(- )?runs-on:/ {
+      err(FNR, "runner label used outside runs-on: in runner-check.yml (D26)")
+    }
+
+    END {
+      if (mode == "runner-check" && !seen_on) err(1, "no on: block found in runner-check.yml")
+      if (mode != "other" && n_runs_on == 0) err(1, "no runs-on: found in " mode ".yml")
+      exit bad
+    }
+  ' "$f"
+}
+
 rc=0
 for f in "${files[@]}"; do
   scan "$f" || rc=1
+  check_labels "$f" || rc=1
 done
 
 if ((rc)); then

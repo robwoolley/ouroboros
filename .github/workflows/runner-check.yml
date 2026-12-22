@@ -1,0 +1,361 @@
+# M3 (T3.5): prove, on a real ouroboros-spot runner, the host and container
+# setup that the later milestones rely on (spec 3.1, 3.3, D19, D24, D26).
+#
+# Dispatch only, and it starts a Spot instance (costs money). Dispatch it twice
+# for the T3.7 ephemeral check: each run must get a fresh instance.
+#   gh workflow run runner-check.yml --ref <branch>
+# The OIDC steps at the end assume the read role, which trusts pull requests
+# and main only (D23), so from a feature branch the job passes everything up to
+# that step and then fails at assume-role, by design. Run it from main for a
+# full pass. (A new workflow file also has to exist on main before GitHub lets
+# you dispatch it.)
+#
+# What it proves:
+#   - the host can read the instance metadata with IMDSv2 (and IMDSv1 is off);
+#   - the build container, started by crops-run.sh, cannot (hop limit 1 on the
+#     bridge network, D24);
+#   - the second metadata layer, the DOCKER-USER rule: the runner user has no
+#     sudo, so the rule itself cannot be listed here. This job checks that the
+#     unit that installs it is active (it fails if the rule cannot be added).
+#     That the rule really drops the traffic is proved by the hop-limit test
+#     above plus the verifier's check on a test host in T3.7; no step here
+#     can tell the two layers apart;
+#   - /mnt/nvme is mounted, owned by the runner user and writable; docker and
+#     the AWS CLI are present; there is no sudo;
+#   - the host holds no AWS credential files or variables;
+#   - the instance role cannot do harm: S3, EC2 describe, IAM and SSM outside
+#     its own prefix are refused;
+#   - the OIDC read role works from the runner (the M2 smoke steps);
+#   - the runner version, for the pin check (D26).
+# It does not prove ephemerality: that is the two dispatches in T3.7.
+#
+# Log hygiene (the repository is public): every step prints fixed short result
+# lines only, never ARNs, account IDs, bucket names, instance IDs, role names
+# or tokens. Errors from the AWS CLI are matched, never printed.
+#
+# Trust (D26): any same-repository workflow can name the label; this file is
+# not an access control. It has no pull_request trigger, so fork code never
+# reaches the runner through it. The token is read-only; id-token: write is
+# set on the one job, which is what the OIDC read role needs.
+#
+# Needs the repository secrets AWS_ROLE_READ and CI_BUCKET, and the variables
+# CI_REGION and CROPS_IMAGE.
+
+name: runner-check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-check-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'robwoolley/ouroboros'
+    runs-on: ouroboros-spot
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CROPS_IMAGE: ${{ vars.CROPS_IMAGE }}
+      BUCKET: ${{ secrets.CI_BUCKET }}
+      REGION: ${{ vars.CI_REGION }}
+      ROLE_ARN: ${{ secrets.AWS_ROLE_READ }}
+      WORKDIR: /mnt/nvme/work
+      AWS_PAGER: ""
+    steps:
+      - name: Check configuration
+        run: |
+          for name in CROPS_IMAGE BUCKET REGION ROLE_ARN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::A required setting is not set (CROPS_IMAGE, CI_REGION, CI_BUCKET, AWS_ROLE_READ): $name."
+              exit 2
+            fi
+          done
+          # Mask first so that a failed check below cannot leak the value.
+          echo "::add-mask::$BUCKET"
+          echo "::add-mask::$ROLE_ARN"
+          if ! [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
+            echo "::error::CI_BUCKET is not a valid bucket name."
+            exit 2
+          fi
+          if ! [[ "$REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]]; then
+            echo "::error::CI_REGION is not a valid region name."
+            exit 2
+          fi
+          if ! [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]]; then
+            echo "::error::AWS_ROLE_READ is not a valid role ARN."
+            exit 2
+          fi
+          case "$CROPS_IMAGE" in
+            *@sha256:*) ;;
+            *)
+              echo "::error::CROPS_IMAGE must be pinned by digest."
+              exit 2
+              ;;
+          esac
+          echo "configuration: ok"
+
+      - name: Check out ouroboros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Runner version and identity
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
+            echo "::error::This job is not on a self-hosted runner."
+            exit 1
+          fi
+          version="$(timeout 30 /opt/actions-runner/bin/Runner.Listener --version 2>/dev/null | head -n 1 || true)"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Could not read the runner version from /opt/actions-runner."
+            exit 1
+          fi
+          echo "runner version: $version"
+          if [ "$(id -u)" = 0 ]; then
+            echo "::error::The job runs as root."
+            exit 1
+          fi
+          echo "runner user is not root: ok"
+          # The runner user has no sudo (D26: it is not a root-equivalent
+          # user apart from the docker group).
+          if sudo -n true >/dev/null 2>&1; then
+            echo "::error::The runner user can use sudo."
+            exit 1
+          fi
+          echo "no sudo: ok"
+
+      - name: Host metadata service (IMDSv2)
+        run: |
+          imds=http://169.254.169.254
+          token="$(curl -fsS --max-time 5 -X PUT "$imds/latest/api/token" \
+            -H "X-aws-ec2-metadata-token-ttl-seconds: 60" 2>/dev/null || true)"
+          if [ -z "$token" ]; then
+            echo "::error::The host could not get an IMDSv2 token."
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          if ! curl -fsS --max-time 5 -H "X-aws-ec2-metadata-token: $token" \
+            "$imds/latest/meta-data/instance-id" >/dev/null 2>&1; then
+            echo "::error::The host could not read the instance metadata with a token."
+            exit 1
+          fi
+          echo "host imds: ok"
+          # IMDSv1 (no token) must be refused.
+          if curl -fsS --max-time 5 "$imds/latest/meta-data/instance-id" >/dev/null 2>&1; then
+            echo "::error::IMDSv1 answers without a token."
+            exit 1
+          fi
+          echo "host imds v1: refused"
+
+      - name: Host layout (nvme, docker, awscli, services)
+        run: |
+          if ! findmnt -rn --mountpoint /mnt/nvme >/dev/null 2>&1; then
+            echo "::error::/mnt/nvme is not a mount point."
+            exit 1
+          fi
+          echo "nvme mounted: ok"
+          if [ "$(stat -c %U /mnt/nvme)" != "$(id -un)" ]; then
+            echo "::error::/mnt/nvme is not owned by the runner user."
+            exit 1
+          fi
+          echo "nvme owned by runner user: ok"
+          mkdir -p "$WORKDIR"
+          probe="$WORKDIR/.write-test"
+          if ! { echo x > "$probe" && rm -f "$probe"; }; then
+            echo "::error::Cannot write to the work directory under /mnt/nvme."
+            exit 1
+          fi
+          echo "nvme writable: ok"
+
+          if ! docker info >/dev/null 2>&1; then
+            echo "::error::The runner user cannot use docker."
+            exit 1
+          fi
+          echo "docker: ok"
+          if ! aws --version >/dev/null 2>&1; then
+            echo "::error::aws is not installed."
+            exit 1
+          fi
+          echo "awscli: ok"
+
+          # Units are readable without root. The firewall unit fails when the
+          # DOCKER-USER rule cannot be installed, so active means rule added.
+          for unit in ouroboros-nvme.service ouroboros-docker-user-fw.service ouroboros-watchdog.timer; do
+            if ! systemctl is-active --quiet "$unit"; then
+              echo "::error::A host unit is not active: $unit"
+              exit 1
+            fi
+          done
+          echo "nvme, firewall and watchdog units: active"
+
+          # The SSM agent must be disabled and stopped on runner hosts.
+          line="$(snap services amazon-ssm-agent 2>/dev/null | awk 'NR > 1 { print $2 " " $3 }' | head -n 1 || true)"
+          if [ "$line" != "disabled inactive" ]; then
+            echo "::error::The SSM agent is not disabled and inactive."
+            exit 1
+          fi
+          echo "ssm agent: disabled and inactive"
+
+      - name: No credentials on the host
+        run: |
+          fail=0
+          if [ -e "$HOME/.aws" ]; then
+            echo "aws config directory absent: FAIL"
+            fail=1
+          else
+            echo "aws config directory absent: ok"
+          fi
+          found=0
+          for f in "$HOME/.netrc" "$HOME/.git-credentials" "$HOME/.ssh/id_rsa" "$HOME/.ssh/id_ed25519"; do
+            [ -e "$f" ] && found=1
+          done
+          if [ "$found" = 1 ]; then
+            echo "no credential files in the home directory: FAIL"
+            fail=1
+          else
+            echo "no credential files in the home directory: ok"
+          fi
+          # Names only; the values are never read or printed.
+          pattern='^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|PROFILE|SHARED_CREDENTIALS_FILE'
+          pattern="$pattern|WEB_IDENTITY_TOKEN_FILE|ROLE_ARN|CONTAINER_CREDENTIALS_[A-Z_]+|CONTAINER_AUTHORIZATION_TOKEN)\$"
+          if env | cut -d= -f1 | grep -E "$pattern" >/dev/null; then
+            echo "no AWS credential variables: FAIL"
+            fail=1
+          else
+            echo "no AWS credential variables: ok"
+          fi
+          [ "$fail" = 0 ] || exit 1
+
+      - name: Instance role can do no harm
+        # Runs before the OIDC step: configure-aws-credentials would put OIDC
+        # credentials in the environment and hide the instance role. On the host
+        # (hop limit 1) the CLI can use the instance role, which is expected.
+        env:
+          AWS_DEFAULT_REGION: ${{ vars.CI_REGION }}
+        run: |
+          aws_cli() { timeout 60 aws --cli-connect-timeout 5 --cli-read-timeout 20 "$@"; }
+          if ! aws_cli sts get-caller-identity >/dev/null 2>&1; then
+            echo "::error::The host could not use the instance role."
+            exit 1
+          fi
+          echo "instance role usable on the host: ok"
+
+          fail=0
+          # expect_denied LABEL COMMAND...: the call must fail with a refusal.
+          # The error text is matched and never printed (it can hold an ARN).
+          expect_denied() {
+            local label="$1" out rc=0
+            shift
+            out="$(aws_cli "$@" 2>&1 >/dev/null)" || rc=$?
+            if [ "$rc" -ne 0 ] && grep -Eq 'AccessDenied|UnauthorizedOperation|not authorized to perform' <<<"$out"; then
+              echo "$label: denied, as required"
+            else
+              echo "$label: NOT DENIED (exit code $rc)"
+              fail=1
+            fi
+          }
+          expect_denied "s3 list buckets" s3api list-buckets
+          expect_denied "s3 list the cache bucket" s3api list-objects-v2 --bucket "$BUCKET" --max-items 1
+          expect_denied "ec2 describe-instances" ec2 describe-instances --max-results 5
+          expect_denied "iam list-roles" iam list-roles --max-items 1
+          expect_denied "ssm describe-parameters" ssm describe-parameters --max-results 1
+          expect_denied "ssm get-parameter outside its prefix" ssm get-parameter --name /ouroboros-runner-check-outside-prefix --with-decryption
+          [ "$fail" = 0 ] || { echo "::error::The instance role is wider than allowed (D26)."; exit 1; }
+
+      - name: Container cannot reach the metadata service
+        run: |
+          mkdir -p "$WORKDIR"
+          # The probe sends the real IMDSv2 token request: with hop limit 1 a
+          # TCP connect can succeed and only the reply is dropped, so a bare
+          # connect test would prove nothing. Any HTTP answer counts as reachable;
+          # only a timeout or a refused connection counts as blocked. The script
+          # prints a word only when python3 ran inside the container.
+          cat > "$WORKDIR/imds-probe.py" <<'PY'
+          import urllib.request, urllib.error
+          req = urllib.request.Request(
+              "http://169.254.169.254/latest/api/token",
+              method="PUT",
+              headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"},
+          )
+          try:
+              urllib.request.urlopen(req, timeout=3)
+              print("reachable")
+          except urllib.error.HTTPError:
+              print("reachable")
+          except Exception:
+              print("blocked")
+          PY
+          rc=0
+          out="$(ci/scripts/crops-run.sh python3 imds-probe.py 2>/dev/null)" || rc=$?
+          rm -f "$WORKDIR/imds-probe.py"
+          out="${out//$'\r'/}"
+          if [ "$rc" -ne 0 ] || [ "$(tail -n 1 <<<"$out")" != "blocked" ]; then
+            echo "::error::The container could reach the metadata service, or the probe did not run (exit code $rc)."
+            exit 1
+          fi
+          echo "container imds: blocked"
+
+      - name: Assume the read role through OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_READ }}
+          aws-region: ${{ vars.CI_REGION }}
+          audience: sts.amazonaws.com
+          role-session-name: ouroboros-runner-check-${{ github.run_id }}
+          role-duration-seconds: 900
+          # Fail fast on a refusal; the default retries 12 times (about 3 minutes).
+          retry-max-attempts: 2
+
+      - name: OIDC read role (assumed, list ok, write refused)
+        run: |
+          if ! arn="$(aws sts get-caller-identity --query Arn --output text 2>/dev/null)"; then
+            echo "::error::Could not read the caller identity."
+            exit 1
+          fi
+          echo "::add-mask::$arn"
+          if [[ "$arn" != *":assumed-role/"*"ci-read/"* ]]; then
+            echo "::error::The credentials are not the ci-read role."
+            exit 1
+          fi
+          echo "oidc role is ci-read: ok"
+          # The backticks are a JMESPath literal, not a shell expansion.
+          # shellcheck disable=SC2016
+          if ! aws s3api list-objects-v2 --bucket "$BUCKET" --max-items 1 --query 'length(Contents||`[]`)' > /dev/null 2>&1; then
+            echo "::error::Listing the cache bucket with the read role failed."
+            exit 1
+          fi
+          echo "oidc list: ok"
+          probe="$RUNNER_TEMP/one-byte"
+          printf 'x' > "$probe"
+          rc=0
+          err="$(aws s3 cp "$probe" "s3://$BUCKET/smoke/deny-test" 2>&1 > /dev/null)" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::The read role wrote to the bucket. Delete smoke/deny-test by hand and check the read role's policy."
+            exit 1
+          fi
+          if [[ "$err" != *"(AccessDenied) when calling the PutObject operation"* ]]; then
+            echo "::error::The write failed, but not with AccessDenied on PutObject (exit code $rc)."
+            exit 1
+          fi
+          echo "oidc write refused: ok"
+
+      - name: Summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "### Runner check (Spot runner)"
+            echo
+            echo "- Result: $JOB_STATUS (the step log lists each check)."
+            echo "- Ephemeral runner: not tested here. Dispatch this workflow twice and confirm"
+            echo "  that the two runs ran on different instances (T3.7)."
+            echo "- The DOCKER-USER rule itself is not listed (no sudo); T3.7 checks it on a test host."
+          } >> "$GITHUB_STEP_SUMMARY"

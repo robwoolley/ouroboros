@@ -4,6 +4,12 @@
 # No AWS is involved yet and no secrets are used: the CROPS image package is
 # public (D18), so the pull needs no login. The job needs the CROPS_IMAGE
 # repository variable, set from the container workflow's summary.
+#
+# M3 (T3.5): a dispatch can choose the runner, ubuntu-24.04 (default) or
+# ouroboros-spot. The input is a choice and is used in runs-on and in the
+# WORKDIR expression only; it is NOT an access control (D26: any workflow file
+# on a branch can name the label). Pushes and pull requests have no inputs, so
+# they stay on the hosted runner. ci/scripts/check-workflows.sh checks that.
 
 name: dry-run
 
@@ -28,21 +34,29 @@ on:
       meta_ros_ref:
         description: "meta-ros branch (empty: the build branch default, wrynose)"
         default: ""
+      runner:
+        description: "runner to use (the Spot pool starts an AWS instance and costs money)"
+        type: choice
+        options:
+          - ubuntu-24.04
+          - ouroboros-spot
+        default: ubuntu-24.04
 
 permissions:
   contents: read
 
 concurrency:
-  group: dry-run-${{ github.ref }}
+  group: dry-run-${{ github.ref }}-${{ inputs.runner || 'ubuntu-24.04' }}
   cancel-in-progress: true
 
 jobs:
   dry-run:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
       CROPS_IMAGE: ${{ vars.CROPS_IMAGE }}
-      WORKDIR: ${{ github.workspace }}
+      # On a Spot runner the build runs on the instance-store disk (spec 3.3).
+      WORKDIR: ${{ inputs.runner == 'ouroboros-spot' && '/mnt/nvme/work' || github.workspace }}
       TARGET: ${{ inputs.target || 'ros-image-core' }}
       META_ROS_URL: ${{ inputs.meta_ros_url }}
       META_ROS_REF: ${{ inputs.meta_ros_ref }}
@@ -53,6 +67,10 @@ jobs:
             echo "::error::Repository variable CROPS_IMAGE is not set. Run the container workflow and follow its summary."
             exit 2
           fi
+          # On a Spot runner /mnt/nvme is owned by the runner user, so no sudo
+          # and no Docker group change is needed. crops-run.sh refuses a
+          # root-owned directory.
+          mkdir -p "$WORKDIR"
           df -h "$WORKDIR"
           nproc; free -g
 
@@ -62,8 +80,18 @@ jobs:
           path: ouroboros
           persist-credentials: false
 
+      - name: Stage ouroboros into the work directory
+        # crops-run.sh mounts only WORKDIR into the container. On the hosted
+        # runner WORKDIR is the workspace and there is nothing to do.
+        run: |
+          if [ "$WORKDIR" != "$GITHUB_WORKSPACE" ]; then
+            rm -rf "$WORKDIR/ouroboros"
+            cp -a "$GITHUB_WORKSPACE/ouroboros" "$WORKDIR/ouroboros"
+          fi
+
       - name: kas checkout and bitbake --dry-run
-        run: ouroboros/ci/scripts/crops-run.sh ouroboros/ci/scripts/dry-run.sh
+        run: |
+          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/crops-run.sh" ouroboros/ci/scripts/dry-run.sh
 
       - name: Summary
         if: always()
@@ -82,13 +110,24 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Log paths
+        # The paths start at WORKDIR, which differs on a Spot runner. They go
+        # through a step output because no expression may sit in a block scalar.
+        if: always()
+        id: logs
+        run: |
+          {
+            echo "paths<<END_OF_PATHS"
+            echo "$WORKDIR/build/ci-logs/"
+            echo "$WORKDIR/build/build/tmp*/log/cooker/"
+            echo "END_OF_PATHS"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dry-run-logs
-          path: |
-            build/ci-logs/
-            build/build/tmp*/log/cooker/
+          path: ${{ steps.logs.outputs.paths }}
           if-no-files-found: warn
           retention-days: 14
