@@ -165,7 +165,9 @@ ouroboros/
   .github/workflows/container.yml      build the CROPS-derived image (weekly)
   .github/workflows/dry-run.yml        M1: kas checkout + bitbake --dry-run
   .github/workflows/build.yml          M4: skeleton; M5: real build (writes only when trusted)
-  .github/workflows/cache-seed.yml     weekly seed (cache writes)
+  .github/workflows/cache-seed.yml     cache seed (writes); dispatch only until a schedule is added
+  .github/workflows/oidc-renewal.yml   checks a token is still issued late in a job (M5)
+  .github/actions/cache-build/         host steps shared by build and seed (M5)
   .github/workflows/sstate-prune.yml   weekly prune
   ci/container/Dockerfile              FROM crops/poky@sha256:...
   ci/kas/lyrical-wrynose-qemux86-64.yml  includes the meta-ros build branch config
@@ -179,6 +181,7 @@ ouroboros/
   ci/scripts/build.sh                  the build, inside the container (M4)
   ci/scripts/check-build.sh            offline tests of the build path (M4)
   ci/scripts/crops-run.sh  dry-run.sh  bb-spot.sh  spot-watch.sh
+  ci/scripts/bb-limit.sh               stops bitbake cleanly at a deadline (M5)
   ci/scripts/write-manifest.sh         records the sstate a build used (M5)
   ci/scripts/write-manifest.py         its helper (M5)
   ci/scripts/check-write-manifest.py   their offline tests (M5)
@@ -222,6 +225,10 @@ ouroboros/
 | `CACHE_SESSION_SECONDS`, `CACHE_PUSH_INTERVAL`, `CACHE_DRAIN_TIMEOUT`, `CACHE_PARALLEL` | workflow (M4, optional) | | tune `cache-sync.sh`; defaults in the T4.4 task file |
 | `HASHSERV_URL` | repo variable | `auto` in phase 1 | hash-equivalence server |
 | `SPOT_FORCE_AFTER` | workflow | `90` | seconds before a forced stop |
+| `FETCH_ALL` | workflow (M5) | `1` in the seed, else `0` | after a successful build, fetch every source the target needs |
+| `BUILD_LIMIT_SECONDS` | workflow (M5) | `10800` | time from the start of the job until bitbake is asked to stop |
+| `BUILD_DEADLINE` | host step (M5) | epoch seconds | that moment, passed into the container |
+| `BUILD_STOP_GRACE` | workflow (M5) | `900` | seconds running tasks get before a second interrupt |
 
 Values that identify the account (bucket names, role ARNs, account ID) live
 only in GitHub repository variables and in Terraform state, never in the
@@ -266,7 +273,7 @@ definitions are in `.claude/agents/`.
 | --- | --- | --- | --- |
 | Orchestrator (main session) | A0 | `docs/spec.md`, `docs/decisions.md`, `docs/status.json`, milestone READMEs, `CLAUDE.md` | M0 |
 | `container-build` | A3, A4 | `ci/container/`, `ci/kas/`, `ci/layers/` | M1 |
-| `workflows` | A6 | `.github/workflows/`, `ci/scripts/crops-run.sh`, `ci/scripts/dry-run.sh`, `ci/scripts/build.sh`, `ci/scripts/cache-sync.sh` (M4) | M1 |
+| `workflows` | A6 | `.github/workflows/`, `ci/scripts/crops-run.sh`, `ci/scripts/dry-run.sh`, `ci/scripts/build.sh`, `ci/scripts/cache-sync.sh` (M4), `.github/actions/`, `ci/scripts/bb-limit.sh` (M5) | M1 |
 | `infra` | A1, A2, A5 | `infra/`, `scripts/aws/` | M0 |
 | `spot-resilience` | A8 | `ci/scripts/bb-spot.sh`, `ci/scripts/spot-watch.sh` | M6 |
 | `cache-ops` | A7 | `ci/scripts/write-manifest.sh` with `.py` and its test, `ci/scripts/sstate-prune.py`, `.github/workflows/sstate-prune.yml` | M5 (manifest), M7 |
@@ -388,7 +395,8 @@ Production changes go through Rob.
 - Cost Anomaly Detection with a daily e-mail for anomalies of $10 or more (M0)
 - Everything in one region; no cross-region replication or transfer
 - Runner pools capped with `runners_maximum_count`: 2 Spot, 1 on-demand to start
-- Job `timeout-minutes`: 90 for the dry run, 120 for PR builds, 480 for seed builds
+- Job `timeout-minutes`: 90 for the dry run, 240 for `build.yml` (`ros-image-core`,
+  M5), 480 for seed builds
 - A maximum instance lifetime for hung or accidental jobs (a root-owned host watchdog and `terminate` on shutdown; a malicious workflow could disable it, so the bound against that is sole write access and the running-hours alarm, D26), because a job's own timeout is set by the workflow file and the caps alone do not bound spend (2 Spot plus 1 on-demand running all month would cost about $1,000)
 - No NAT gateway; S3 traffic only through the gateway endpoint
 - S3 lifecycle rules only on `logs/` (30 days) and `manifests/` (180 days),
