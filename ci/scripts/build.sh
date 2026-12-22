@@ -84,8 +84,13 @@ echo "target: $TARGET  cache write: $CACHE_WRITE  Yocto CDN: $USE_CDN"
 echo "kas configuration: $config"
 
 echo "::group::kas checkout"
-kas checkout --update "$config" 2>&1 | tee "$LOGDIR/kas-checkout.log"
+# No --update: kas ignores lock files with it (D33). A locked commit that a
+# reused checkout does not have yet is fetched without it.
+kas checkout "$config" 2>&1 | tee "$LOGDIR/kas-checkout.log"
 [ "${PIPESTATUS[0]}" = 0 ] || fail 2 "kas checkout failed"
+# kas warns about a repository that follows a branch or tag with no commit.
+! grep -q 'without commit' "$LOGDIR/kas-checkout.log" ||
+    fail 2 "a layer repository is not locked (ci/kas/*.lock.yml)"
 echo "::endgroup::"
 
 echo "::group::Resolved configuration (every layer's commit)"

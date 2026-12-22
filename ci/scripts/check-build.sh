@@ -28,9 +28,14 @@ cat > "$tmp/bin/kas" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$STUB_LOG"
 case "$1" in
-    checkout) exit "${STUB_CHECKOUT_RC:-0}" ;;
+    checkout)
+        [ -z "${STUB_UNLOCKED:-}" ] || echo 'Using branch without commit for repository "x" is unsafe.'
+        exit "${STUB_CHECKOUT_RC:-0}" ;;
     shell) exit "${STUB_BITBAKE_RC:-0}" ;;
-    dump) exit 0 ;;
+    dump)
+        [ -z "${STUB_DUMP_WARN:-}" ] ||
+            echo "Using branch without commit for repository \"$STUB_DUMP_WARN\" is unsafe." >&2
+        exit "${STUB_DUMP_RC:-0}" ;;
 esac
 STUB
 cat > "$tmp/bin/docker" <<'STUB'
@@ -85,6 +90,52 @@ for bad in KAS_DISTRO=x KAS_TARGET=x KAS_REPO_REF_DIR=/x "CI_OUTBOX_DIR=" "CI_OU
     check "no kas run for $bad" no_kas
 done
 check "a reading build needs no outbox" run 0 CI_OUTBOX_DIR=
+
+# ---- the lock file (D33) -------------------------------------------------------
+check "an unlocked repository fails the build" run 2 STUB_UNLOCKED=1
+check "no bitbake with an unlocked repository" not_logged 'bitbake'
+check "a locked build passes" run 0
+check "no --update, which makes kas ignore the lock" not_logged '--update'
+
+lock="$repo/ci/kas/lyrical-wrynose-qemux86-64.lock.yml"
+check "the lock file is there" test -s "$lock"
+full_commits() {
+    [[ "$(grep -c -E '^      commit: [0-9a-f]{40}$' "$lock")" == "$(grep -c -E '^    [A-Za-z0-9_-]+:$' "$lock")" ]]
+}
+check "every locked repository has a full commit" full_commits
+not_locked() { ! grep -q -E "^    $1:\$" "$lock"; }
+# ouroboros has no url; the others are pinned by the meta-ros build branch and
+# a lock entry would override that pin after a bump.
+for name in ouroboros meta-ros-build openembedded-core bitbake meta-yocto meta-openembedded; do
+    check "$name is not in the lock" not_locked "$name"
+done
+
+# ---- dry-run.sh and the lock ---------------------------------------------------
+frag="$work/ouroboros/ci/kas/generated-meta-ros-ref.yml"
+dry() { # dry <VAR=value...>
+    rm -f -- "${tmp:?}/kas.log" "$frag"
+    (cd "$work" && env -i PATH="$tmp/bin:$PATH" STUB_LOG="$tmp/kas.log" "$@" \
+        "$scripts/dry-run.sh") > "$tmp/out" 2>&1
+}
+dry_fails() { # dry_fails <expected exit> <VAR=value...>
+    local want="$1" rc=0
+    shift
+    dry "$@" || rc=$?
+    [[ "$rc" == "$want" ]]
+}
+check "a plain dry run passes" dry
+check "it keeps the lock" not_logged '--update'
+check "it writes no override fragment" test ! -e "$frag"
+for var in META_ROS_REF=x META_ROS_URL=https://github.com/a/b; do
+    check "a dry run with $var passes" dry "$var"
+    check "$var unlocks meta-ros" grep -q -x -e '      commit: null' "$frag"
+    check "$var is fetched" logged '^checkout --update .*generated-meta-ros-ref.yml$'
+    check "$var: meta-ros itself may be unlocked" dry "$var" STUB_DUMP_WARN=ros
+    check "$var: no other repository may be" dry_fails 2 "$var" STUB_DUMP_WARN=zenoh
+done
+check "a dry run with an unlocked repository fails" dry_fails 2 STUB_DUMP_WARN=ros
+check "no bitbake then" not_logged 'bitbake'
+check "a failed kas dump is 2" dry_fails 2 STUB_DUMP_RC=1
 
 # ---- crops-run.sh pass-through -----------------------------------------------
 pass=(CACHE_WRITE USE_CDN CI_MIRROR_DIR CI_OUTBOX_DIR AWS_REGION AWS_DEFAULT_REGION TARGET

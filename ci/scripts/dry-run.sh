@@ -50,6 +50,7 @@ endstep
 # live in the same git checkout, so the fragment goes next to KAS_CONFIG.
 # It is untracked and ignored by .gitignore (ci/kas/generated-*.yml).
 config="$KAS_CONFIG"
+update=()
 # These come from workflow_dispatch inputs, so check them before they go
 # into a YAML file.
 if [ -n "${META_ROS_URL:-}" ] && ! [[ "$META_ROS_URL" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?$ ]]; then
@@ -67,20 +68,30 @@ if [ -n "${META_ROS_URL:-}" ] || [ -n "${META_ROS_REF:-}" ]; then
         echo "  ros:"
         [ -n "${META_ROS_URL:-}" ] && echo "    url: \"$META_ROS_URL\""
         [ -n "${META_ROS_REF:-}" ] && echo "    branch: \"$META_ROS_REF\""
+        # The committed lock file would pin meta-ros over the override.
+        printf '%s\n' "overrides:" "  repos:" "    ros:" "      commit: null"
     } > "$frag"
     echo "meta-ros override:"; cat "$frag"
     config="$KAS_CONFIG:$frag"
+    # Fetch the override even into a reused checkout. --update also ignores
+    # the lock, but the kas commands after this one apply it again.
+    update=(--update)
 fi
 
 step "kas checkout ($config)"
-kas checkout --update "$config" 2>&1 | tee "$LOGDIR/kas-checkout.log"
+kas checkout "${update[@]}" "$config" 2>&1 | tee "$LOGDIR/kas-checkout.log"
 [ "${PIPESTATUS[0]}" = 0 ] || fail 2 "kas checkout failed"
 endstep
 
 step "Resolved configuration (every layer's commit)"
-kas dump --resolve-refs "$config" > "$LOGDIR/kas-dump-resolved.yml" \
-    || fail 2 "kas dump failed"
+# kas's warnings (stderr) are kept: the checkout above gives none with --update.
+kas dump --resolve-refs "$config" 2>&1 > "$LOGDIR/kas-dump-resolved.yml" | tee "$LOGDIR/kas-dump.log"
+[ "${PIPESTATUS[0]}" = 0 ] || fail 2 "kas dump failed"
 cat "$LOGDIR/kas-dump-resolved.yml"
+# Only an overridden meta-ros may follow a branch without a locked commit.
+unlocked="$(grep 'without commit' "$LOGDIR/kas-dump.log")"
+[ "$config" = "$KAS_CONFIG" ] || unlocked="$(grep -v 'repository "ros" ' <<<"$unlocked")"
+[ -z "$unlocked" ] || fail 2 "a layer repository is not locked (ci/kas/*.lock.yml)"
 endstep
 
 step "bitbake --dry-run $TARGET"
