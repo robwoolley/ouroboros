@@ -20,8 +20,17 @@ header:
 env:
   CI_MIRROR_DIR: "${TOPDIR}/ci-mirror"
 
+# A repository entry with no url or path is the checkout that holds this file.
+repos:
+  ouroboros:
+    layers:
+      ci/layers/meta-ros-ci:
+
 local_conf_header:
   ci-mirrors: |
+    # Record where each sstate object came from and its layer (T5.3).
+    INHERIT += "ci_accounting"
+
     # ":append" so that mirror-cdn.yml's ":prepend" lands in front of this
     # entry whichever order the two fragments are given in.
     SSTATE_MIRRORS:append = " file://.* file://${CI_MIRROR_DIR}/sstate/PATH "
