@@ -30,11 +30,14 @@ echo "$*" >> "$STUB_LOG"
 case "$1" in
     checkout)
         [ -z "${STUB_UNLOCKED:-}" ] || echo 'Using branch without commit for repository "x" is unsafe.'
+        [ -z "${STUB_LEGACY:-}" ] || echo 'Using deprecated refspec for repository "x". You should migrate.'
         exit "${STUB_CHECKOUT_RC:-0}" ;;
     shell) exit "${STUB_BITBAKE_RC:-0}" ;;
     dump)
         [ -z "${STUB_DUMP_WARN:-}" ] ||
             echo "Using branch without commit for repository \"$STUB_DUMP_WARN\" is unsafe." >&2
+        [ -z "${STUB_DUMP_LEGACY:-}" ] ||
+            echo "Using deprecated refspec for repository \"$STUB_DUMP_LEGACY\". You should migrate." >&2
         exit "${STUB_DUMP_RC:-0}" ;;
 esac
 STUB
@@ -94,6 +97,8 @@ check "a reading build needs no outbox" run 0 CI_OUTBOX_DIR=
 # ---- the lock file (D33) -------------------------------------------------------
 check "an unlocked repository fails the build" run 2 STUB_UNLOCKED=1
 check "no bitbake with an unlocked repository" not_logged 'bitbake'
+check "a legacy refspec fails the build" run 2 STUB_LEGACY=1
+check "no bitbake with a legacy refspec" not_logged 'bitbake'
 check "a locked build passes" run 0
 check "no --update, which makes kas ignore the lock" not_logged '--update'
 
@@ -103,12 +108,14 @@ full_commits() {
     [[ "$(grep -c -E '^      commit: [0-9a-f]{40}$' "$lock")" == "$(grep -c -E '^    [A-Za-z0-9_-]+:$' "$lock")" ]]
 }
 check "every locked repository has a full commit" full_commits
-not_locked() { ! grep -q -E "^    $1:\$" "$lock"; }
-# ouroboros has no url; the others are pinned by the meta-ros build branch and
-# a lock entry would override that pin after a bump.
-for name in ouroboros meta-ros-build openembedded-core bitbake meta-yocto meta-openembedded; do
-    check "$name is not in the lock" not_locked "$name"
-done
+# Exactly the repositories that follow a branch. ouroboros has no url, and the
+# rest are pinned by commit in our config or the meta-ros build branch's, which
+# a lock entry would override after a bump.
+locked_names() {
+    [[ "$(sed -n -E 's/^    ([A-Za-z0-9_-]+):$/\1/p' "$lock" | LC_ALL=C sort | tr '\n' ' ')" == \
+        "clang clang-revival python-ai qt6 realsense ros virtualization zenoh " ]]
+}
+check "the lock holds exactly the eight repositories" locked_names
 
 # ---- dry-run.sh and the lock ---------------------------------------------------
 frag="$work/ouroboros/ci/kas/generated-meta-ros-ref.yml"
@@ -132,9 +139,12 @@ for var in META_ROS_REF=x META_ROS_URL=https://github.com/a/b; do
     check "$var is fetched" logged '^checkout --update .*generated-meta-ros-ref.yml$'
     check "$var: meta-ros itself may be unlocked" dry "$var" STUB_DUMP_WARN=ros
     check "$var: no other repository may be" dry_fails 2 "$var" STUB_DUMP_WARN=zenoh
+    check "$var: meta-ros itself may use a refspec" dry "$var" STUB_DUMP_LEGACY=ros
+    check "$var: no other repository may" dry_fails 2 "$var" STUB_DUMP_LEGACY=zenoh
 done
 check "a dry run with an unlocked repository fails" dry_fails 2 STUB_DUMP_WARN=ros
 check "no bitbake then" not_logged 'bitbake'
+check "a dry run with a legacy refspec fails" dry_fails 2 STUB_DUMP_LEGACY=ros
 check "a failed kas dump is 2" dry_fails 2 STUB_DUMP_RC=1
 
 # ---- crops-run.sh pass-through -----------------------------------------------
