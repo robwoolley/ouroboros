@@ -4,8 +4,8 @@ Status: in_progress · Gate: a `zlib-native` build uploads its sstate and `.sigi
 
 ## Objective
 
-Builds read sstate and downloads from the Yocto CDN and then from our S3
-bucket, and trusted builds write back as tasks finish. The container never
+Builds read sstate from the Yocto CDN and then from our S3 bucket, and
+downloads from our bucket and then upstream. Trusted builds write back as tasks finish. The container never
 holds AWS credentials.
 
 ## Method
@@ -22,8 +22,8 @@ during the build   bitbake reads: local, Yocto CDN, then file:// mirror
 after the build    host: last upload, then hashserv/db.sqlite.zst
 ```
 
-- `ci/kas/mirrors.yml`: Yocto CDN first, then the `file://` mirror; own-mirrors
-  for downloads; hash equivalence with Yocto's server upstream (T4.1).
+- `ci/kas/mirrors.yml` and `mirror-cdn.yml`: for sstate, the Yocto CDN and then the
+  `file://` mirror; for downloads, our mirror and then upstream; hash equivalence with Yocto's server upstream (T4.1).
 - `ci/layers/meta-ros-ci/`: OE4T's `mirror_updates.bbclass` (MIT), reduced to
   `file://` (T4.2).
 - `ci/kas/cache-write.yml`: turns the class on, trusted builds only (T4.3).
@@ -33,7 +33,9 @@ after the build    host: last upload, then hashserv/db.sqlite.zst
 Two separate controls stop untrusted writes. The build adds `cache-write.yml`
 only when `CACHE_WRITE=1`, and the job assumes the write role only then. The
 write role's trust policy accepts only `build.yml` and `cache-seed.yml` on
-`main` (D20), so the second control holds even if the first is wrong.
+`main` (D20). For pull requests and branches the trust policy holds even if the
+first control is wrong. On `main` both depend on `CACHE_WRITE`, so
+`cache-sync.sh` also refuses to upload unless it is `1`.
 
 ## Facts that shape the tasks
 
@@ -46,6 +48,16 @@ write role's trust policy accepts only `build.yml` and `cache-seed.yml` on
   `main`: the newest one runs, which is acceptable for a cache.
 - Copying the cache out to a GitHub-hosted runner costs internet egress and may
   not fit its disk, so the S3 copy runs only on `ouroboros-spot`.
+
+- Everything the container writes is hostile input to the host steps that hold
+  credentials: the outbox, the hashserv database, the logs, and the repository copy
+  under `WORKDIR` (T4.4, T4.5).
+- **Accepted for M4, decide before M5:** some layers in the build follow branches
+  rather than commits (T1.3), so a cache-writing build trusts whatever those
+  branches hold that day. `kas lock` would pin them.
+- Comments in `ci/container/Dockerfile`, `spot-watch.sh` and `bb-spot.sh` still
+  describe boto3 or uploads from the class. Correct each when its file is next
+  changed.
 
 ## Carried over from M3
 
@@ -61,11 +73,11 @@ must not assume excess jobs wait.
 
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
-| T4.1 Mirrors fragment | container-build | drafted | [T4.1](T4.1-mirrors-fragment.md) |
-| T4.2 meta-ros-ci layer | container-build | drafted | [T4.2](T4.2-meta-ros-ci-layer.md) |
-| T4.3 Cache-write fragment | container-build | drafted | [T4.3](T4.3-cache-write-fragment.md) |
-| T4.4 Host cache sync and hashserv save/restore | workflows | drafted | [T4.4](T4.4-host-cache-sync.md) |
-| T4.5 Build workflow skeleton | workflows | drafted | [T4.5](T4.5-build-workflow.md) |
+| T4.1 Mirrors fragment | container-build | todo | [T4.1](T4.1-mirrors-fragment.md) |
+| T4.2 meta-ros-ci layer | container-build | todo | [T4.2](T4.2-meta-ros-ci-layer.md) |
+| T4.3 Cache-write fragment | container-build | todo | [T4.3](T4.3-cache-write-fragment.md) |
+| T4.4 Host cache sync and hashserv save/restore | workflows | todo | [T4.4](T4.4-host-cache-sync.md) |
+| T4.5 Build workflow skeleton | workflows | todo | [T4.5](T4.5-build-workflow.md) |
 | T4.6 Verify M4 | verifier | todo | [T4.6](T4.6-verify.md) |
 
 Order: T4.1 and T4.2 in parallel; T4.3 after T4.2; T4.4 can start with them;
