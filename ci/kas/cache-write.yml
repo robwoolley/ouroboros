@@ -22,7 +22,7 @@ env:
   CI_OUTBOX_DIR: "${TOPDIR}/ci-outbox"
 
 # A repository entry with no url or path is the checkout that holds this file.
-# The layer is added here only, so other builds do not parse it.
+# mirrors.yml adds the same layer; it is repeated so that this file works alone.
 repos:
   ouroboros:
     layers:

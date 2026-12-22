@@ -12,7 +12,9 @@
 # Changes from upstream: file:// only (no s3://, no oeaws); copies go to a
 # temporary name and are renamed, without lock files; .siginfo is written
 # before its archive; sstate objects fetched from a mirror are not copied; an
-# unusable target directory is an error instead of a warning.
+# unusable target directory is an error instead of a warning; the .reused
+# marker is made by ci_accounting.bbclass; gitsm submodules and the uninative
+# tarball are copied too.
 #
 # To update the downloads outbox, set
 #   UPDATE_DOWNLOADS_MIRROR = "1"
@@ -28,6 +30,10 @@
 # ".tmp-" are copies in progress (or left by a killed build) and must be
 # ignored. Files whose names the host uploader (ci/scripts/cache-sync.py) would
 # reject or skip are left out with a warning.
+
+# Makes the .reused marker that sstate_mirror_update relies on.
+inherit ci_accounting
+
 UPDATE_DOWNLOADS_MIRROR ?= "0"
 DOWNLOADS_MIRROR_URL ??= ""
 UPDATE_SSTATE_MIRROR ?= "0"
@@ -71,6 +77,18 @@ def mirror_update_copy(src, outdir, relpath):
             os.unlink(tmp)
     return True
 
+def mirror_update_download(localfile, outdir, dl_dir):
+    """Copy a file under DL_DIR into the downloads outbox."""
+    import os
+    # Only files are copied, not directories. A symlink is something fetched
+    # from a file:// mirror, so it is already there.
+    if not os.path.isfile(localfile) or os.path.islink(localfile):
+        return
+    relpath = os.path.relpath(localfile, dl_dir)
+    if relpath.split(os.sep)[0] == os.pardir:
+        return
+    mirror_update_copy(localfile, outdir, relpath)
+
 python downloads_mirror_update() {
     import os, urllib.parse
 
@@ -92,20 +110,45 @@ python downloads_mirror_update() {
             continue
         try:
             ud = fetcher.ud[url]
-            if hasattr(ud, "fullmirror"):
-                localfile = ud.fullmirror
-            else:
-                localfile = fetcher.localpath(url)
-            # Only files are copied, not directories. A symlink is something
-            # fetched from a file:// mirror, so it is already there.
-            if not os.path.isfile(localfile) or os.path.islink(localfile):
-                continue
-            relpath = os.path.relpath(localfile, dl_dir)
-            if relpath.split(os.sep)[0] == os.pardir:
-                continue
-            mirror_update_copy(localfile, outdir, relpath)
+            # A gitsm URL also stands for its submodules, nested ones too,
+            # each with a mirror tarball of its own.
+            uds = [ud] + ud.method.implicit_urldata(ud, d)
         except Exception as exc:
             bb.warn("mirror_updates: error copying download for %s: %s" % (url, exc))
+            continue
+        for ud in uds:
+            try:
+                if ud.type == "file":
+                    continue
+                if hasattr(ud, "fullmirror"):
+                    localfile = ud.fullmirror
+                else:
+                    ud.setup_localpath(d)
+                    localfile = ud.localpath
+                mirror_update_download(localfile, outdir, dl_dir)
+            except Exception as exc:
+                bb.warn("mirror_updates: error copying download for %s: %s" % (ud.url, exc))
+}
+
+# uninative.bbclass fetches its tarball outside any do_fetch. It looks for it
+# in a premirror under uninative/<checksum>/, the layout it has in DL_DIR.
+addhandler uninative_mirror_update
+uninative_mirror_update[eventmask] = "bb.event.BuildCompleted"
+python uninative_mirror_update() {
+    import os, urllib.parse
+
+    if not bb.utils.to_boolean(e.data.getVar("UPDATE_DOWNLOADS_MIRROR")):
+        return
+    chksum = e.data.getVarFlag("UNINATIVE_CHECKSUM", e.data.getVar("BUILD_ARCH"))
+    tarballdir = e.data.getVar("UNINATIVE_DLDIR")
+    if not chksum or not tarballdir:
+        return
+    localfile = os.path.join(tarballdir, chksum, e.data.getVar("UNINATIVE_TARBALL"))
+    outdir = urllib.parse.urlparse(e.data.getVar("DOWNLOADS_MIRROR_URL")).path
+    try:
+        mirror_update_download(localfile, outdir, e.data.getVar("DL_DIR"))
+    except OSError as exc:
+        bb.warn("mirror_updates: error copying %s: %s" % (localfile, exc))
 }
 
 python sstate_mirror_update() {
@@ -117,8 +160,9 @@ python sstate_mirror_update() {
     sstatepkg = d.getVar("SSTATE_PKG")
     # sstate keeps an archive that already exists, so this task may not have
     # made this one. Skip an archive fetched from a file:// mirror (a symlink)
-    # and one that a setscene task installed (marked .reused below), which is
-    # the only trace of a fetch from an http mirror such as the Yocto CDN.
+    # and one that a setscene task installed (marked .reused), which is
+    # the only trace of a fetch from an http mirror such as the Yocto CDN
+    # (ci_accounting.bbclass).
     if os.path.islink(sstatepkg) or os.path.exists(sstatepkg + ".reused"):
         return
 
@@ -130,17 +174,6 @@ python sstate_mirror_update() {
             mirror_update_copy(sstatepkg, outdir, pkgname)
     except OSError as exc:
         bb.warn("mirror_updates: error copying %s: %s" % (sstatepkg, exc))
-}
-
-# Runs from SSTATEPREINSTFUNCS, when a setscene task is about to unpack an
-# archive that already exists or was just fetched.
-python mirror_updates_mark_reused() {
-    marker = d.getVar("SSTATE_PKG") + ".reused"
-    try:
-        with open(marker, "a"):
-            pass
-    except OSError as exc:
-        bb.warn("mirror_updates: cannot write %s: %s" % (marker, exc))
 }
 
 # Fail early and once, rather than finish a build that wrote nothing.
@@ -180,8 +213,6 @@ python mirror_updates_attach() {
             d.appendVarFlag("do_fetch", "vardepsexclude", " downloads_mirror_update")
 
     if bb.utils.to_boolean(d.getVar("UPDATE_SSTATE_MIRROR")):
-        # Appended here because sstate.bbclass assigns the variable with "=".
-        d.appendVar("SSTATEPREINSTFUNCS", " mirror_updates_mark_reused")
         for task in (d.getVar("SSTATETASKS") or "").split():
             postfuncs = (d.getVarFlag(task, "postfuncs") or "").split()
             if "sstate_task_postfunc" in postfuncs and "sstate_mirror_update" not in postfuncs:

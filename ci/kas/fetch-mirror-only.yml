@@ -1,0 +1,27 @@
+# Downloads-mirror test (M5, T5.5; spec test T08): every source must come from
+# CI_MIRROR_DIR/downloads, with fetching from anywhere else refused. Use after
+# the main config and mirrors.yml, and without mirror-cdn.yml or
+# cache-write.yml:
+#
+#   kas shell ci/kas/lyrical-wrynose-qemux86-64.yml:ci/kas/mirrors.yml:ci/kas/fetch-mirror-only.yml \
+#       -c "bitbake --runall=fetch ros-image-core"
+#
+# DL_DIR and TMPDIR are moved to a directory of their own, because files and
+# stamps left by an earlier build would let a fetch pass without the mirror.
+# Remove KAS_WORK_DIR/build/ci-fetch-only before each run.
+#
+# A missing uninative tarball is only a warning ("Disabling uninative").
+
+header:
+  version: 14
+
+local_conf_header:
+  # kas writes these blocks in the order of their names: this one has to come
+  # after ci-mirrors, whose BB_HASHSERVE_UPSTREAM it replaces.
+  ci-offline-fetch: |
+    BB_NO_NETWORK = "1"
+    BB_FETCH_PREMIRRORONLY = "1"
+    # Not covered by BB_NO_NETWORK: bitbake would still ask Yocto's server.
+    BB_HASHSERVE_UPSTREAM = ""
+    DL_DIR = "${TOPDIR}/ci-fetch-only/downloads"
+    TMPDIR = "${TOPDIR}/ci-fetch-only/tmp"
