@@ -93,7 +93,15 @@ T4.5 needs all four; T4.6 last. T4.1 to T4.4 cost nothing. Money starts with the
 
 ## Implementation
 
-Not started.
+- `ci/kas/mirrors.yml` and `mirror-cdn.yml`: read from local `file://` mirrors
+  and the Yocto CDN; `websockets` 10.4 hash-pinned in the image (T4.1).
+- `ci/layers/meta-ros-ci/`: `mirror_updates.bbclass` writes new sstate objects
+  and downloads to a local outbox (T4.2), turned on by
+  `ci/kas/cache-write.yml` (T4.3).
+- `ci/scripts/cache-sync.sh` and `.py`: the host copies the cache in, uploads
+  the outbox during the build and saves the hash database (T4.4).
+- `.github/workflows/build.yml` and `ci/scripts/build.sh`: the dispatched build
+  on `ouroboros-spot` (T4.5).
 
 ## Gate result
 
@@ -106,11 +114,11 @@ Not started.
 | Writes on upload sstate, `.siginfo`, sources, hash database | pass | 51151185577: 18 files and the database; the saved database passed an integrity check |
 | Read back from our cache | pass | 51156164390, CDN off: 8 of 8 sstate objects; bucket unchanged |
 | Yocto CDN | pass | 51135243526: 8 of 8 from the CDN |
-| Credential renewal and upload during the build | pass | 51159130364 (`glibc`, 900 s sessions): 52 objects written after the first session expired, before the build ended |
+| Credential renewal and upload during the build | pass | 51159130364 (`glibc`, 900 s sessions): 740 files uploaded, none failed (job log); S3 object times show 52 written after the first session expired and before the build ended |
 | Target package archives uploaded | pass | 51159130364: `glibc` package, packagedata, package_qa and package_write_rpm |
 | No credentials in the container | pass, with limits | Printed environment and a local `crops-run.sh` test with dummy values; token file checked by reading the code |
 | Signatures with and without `cache-write.yml` | pass | `zlib-native`: 26 of 26 identical |
-| Isolation (T03) | pass, one known exception | The OIDC smoke test (51151261875) refused the write and every role check passed; `check-iam-trust.sh` exits 1 because the account has the operator IAM user (open since M2) |
+| Isolation (T03) | pass, one known exception | The OIDC smoke test (51151261875, dispatched on `main`, not a pull-request job) refused the write; `check-iam-trust.sh` passed every role check but exits 1 because the account has the operator IAM user (open since M2) |
 | Nothing left running | pass | No instances or volumes |
 
 The `verifier` ran
@@ -120,7 +128,8 @@ orchestrator only).
 
 **Timings:** queue to job start 1 to 2 minutes. `zlib-native` jobs about 3
 minutes; `glibc` 21 minutes (8 of 340 sstate objects from mirrors, 740 files and
-1.2 GB uploaded). Cost is estimated at well under $1 and not yet checked in
+1.2 GB uploaded). The cache pull took 1 to 2 seconds per prefix, for at most
+16 sstate files and 2 downloads, which says nothing about a large cache. Cost is estimated at well under $1 and not yet checked in
 billing.
 
 ### Open after M4
