@@ -19,6 +19,10 @@
 # No other AWS_* name is passed: role ARNs (AWS_ROLE_*) embed the account ID.
 # CI_BUCKET is not on the list either.
 #
+# Optional, used by this script and not passed to the container:
+#   CROPS_NAME   container name, ouroboros-..., so that the caller can stop
+#                exactly this container if its docker client is killed
+#
 # Secrets are never passed, even when the name matches the list above. Any
 # name that is ACTIONS_*, or contains TOKEN, SECRET, PASSWORD or CREDENTIAL,
 # or ends in _KEY or KEY_ID, is skipped (GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN,
@@ -79,8 +83,11 @@ done < <(env -0)
 # Add -t only when we have a terminal, so CI logs stay clean.
 tty_args=()
 [ -t 1 ] && tty_args=(-t)
+[[ "${CROPS_NAME:-ouroboros-unnamed}" =~ ^ouroboros-[A-Za-z0-9_.-]+$ ]] || die "CROPS_NAME must be ouroboros- followed by letters, digits, _ . -"
+name_args=()
+[ -n "${CROPS_NAME:-}" ] && name_args=(--name "$CROPS_NAME")
 
-exec docker run --rm ${tty_args[@]+"${tty_args[@]}"} \
+exec docker run --rm ${tty_args[@]+"${tty_args[@]}"} ${name_args[@]+"${name_args[@]}"} \
     --volume "$WORKDIR:$WORKDIR" \
     --workdir "$WORKDIR" \
     ${env_args[@]+"${env_args[@]}"} \

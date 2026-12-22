@@ -41,17 +41,18 @@ on:
 permissions:
   contents: read
 
-# One queue per Yocto release, shared with cache-seed.yml: the last job to save
-# that release's hashserv database wins (D28).
-concurrency:
-  group: cache-wrynose
-  cancel-in-progress: false
-
 jobs:
   build:
     # Skipped, without starting an instance, anywhere but main.
     if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main'
     runs-on: ouroboros-spot
+    # One queue per Yocto release, shared with cache-seed.yml: the last job to
+    # save that release's hashserv database wins (D28). On the job, and with a
+    # group of its own for any other ref, so that a skipped dispatch cannot
+    # displace a pending run on main.
+    concurrency:
+      group: ${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || format('cache-skipped-{0}', github.run_id) }}
+      cancel-in-progress: false
     timeout-minutes: 120
     permissions:
       contents: read
@@ -79,6 +80,8 @@ jobs:
       CACHE_SESSION_SECONDS: ${{ inputs.session_seconds }}
       # Leaves time for the upload inside the job timeout.
       CACHE_DRAIN_TIMEOUT: "900"
+      # The build container's name, so that a later step can stop it.
+      CROPS_NAME: ouroboros-build-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Check configuration and inputs
         run: |
@@ -94,6 +97,16 @@ jobs:
           # This workflow has no meta-ros inputs, so these can only come from
           # the runner or from an edit, and either would change what is built.
           [ -z "${META_ROS_URL:-}${META_ROS_REF:-}" ] || die "META_ROS_URL and META_ROS_REF are not supported here."
+          [ "${KAS_MACHINE:-}" = qemux86-64 ] || die "KAS_MACHINE must be qemux86-64."
+          # Before the cache is touched. build.sh checks the same again.
+          if [ "$CACHE_WRITE" = 1 ]; then
+            for name in "${!KAS_@}"; do
+              case "$name" in
+                KAS_WORK_DIR | KAS_MACHINE) ;;
+                *) die "$name is set: overrides are not allowed with cache writes on." ;;
+              esac
+            done
+          fi
           df -h /mnt/nvme
           nproc
           free -g
@@ -144,7 +157,19 @@ jobs:
         run: |
           start="$(date +%s)"
           rc=0
+          # The build's output is untrusted: stop the runner from acting on
+          # workflow commands in it. The token is a plain shell variable, so
+          # the container never gets it. The trap resumes if this step is
+          # stopped; the newline ends any unfinished line of output first.
+          read -r token < /proc/sys/kernel/random/uuid
+          resume() { printf '\n::%s::\n' "$token"; }
+          trap resume EXIT
+          echo "::stop-commands::$token"
           "$GITHUB_WORKSPACE/ouroboros/ci/scripts/crops-run.sh" ouroboros/ci/scripts/build.sh || rc=$?
+          resume
+          trap - EXIT
+          # build.sh's own ::error:: line was not acted on, so say it here.
+          [ "$rc" = 0 ] || echo "::error::The build failed with exit code $rc; see the log above."
           # hashserv-save saves only after 0 or 1, so pass the real code on.
           {
             echo "rc=$rc"
@@ -155,6 +180,21 @@ jobs:
             125 | 126 | 127) exit 2 ;;
             *) exit "$rc" ;;
           esac
+
+      - name: Stop the build container
+        # A step that times out or is cancelled can kill the docker client and
+        # leave the container running, still writing to the outbox.
+        if: always()
+        run: |
+          running() { docker ps --quiet --filter "name=^${CROPS_NAME}\$"; }
+          if [ -n "$(running)" ]; then
+            echo "::warning::The build container was still running; stopping it."
+            docker stop --time 30 "$CROPS_NAME" > /dev/null || true
+            if [ -n "$(running)" ]; then
+              echo "::error::The build container could not be stopped."
+              exit 1
+            fi
+          fi
 
       - name: Upload what is left
         if: always() && env.CACHE_WRITE == '1' && steps.push.outcome == 'success'
