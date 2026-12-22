@@ -37,7 +37,6 @@ cs = load_cache_sync()
 # They are beside the objects and are never in the cache.
 SKIP_SUFFIXES = cs.SKIP_SUFFIXES + (".done", ".reused")
 OBJECT_PREFIX = "sstate:"
-DISTRO_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 # No "/": it would add a level to the key.
 BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 
@@ -146,10 +145,24 @@ def list_sstate(parts):
     return listing
 
 
+def ros_distro(release):
+    """ROS_DISTRO, which must be the one in the kas file's include."""
+    value = cs.env("ROS_DISTRO")
+    # The file cs.release() has just read and found to be outside WORKDIR.
+    config = os.environ.get("CI_KAS_CONFIG") or os.path.join(
+        HERE, "..", "kas", "lyrical-wrynose-qemux86-64.yml")
+    with open(os.path.realpath(config), encoding="utf-8") as f:
+        text = f.read()
+    found = set(re.findall(
+        r"^\s*(?:-\s+)?file:\s*kas/oeros-%s-([a-z]+)-[A-Za-z0-9_-]+\.yml\s*$" % release,
+        text, re.MULTILINE))
+    if found != {value}:
+        raise cs.Fatal("ROS_DISTRO does not match the kas configuration", 2)
+    return value
+
+
 def manifest_key(release):
-    distro = cs.env("ROS_DISTRO")
-    if not DISTRO_RE.fullmatch(distro):
-        raise cs.Fatal("ROS_DISTRO is not a distro name", 2)
+    distro = ros_distro(release)
     ref = cs.env("GITHUB_REF")
     branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ""
     if not BRANCH_RE.fullmatch(branch):
