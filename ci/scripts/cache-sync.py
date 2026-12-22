@@ -1,0 +1,1047 @@
+#!/usr/bin/env python3
+"""cache-sync.py - helper for cache-sync.sh (T4.4). Run it through that script.
+
+It runs on the runner HOST with AWS credentials and reads files that untrusted
+build code can write, and swap, at any moment. Rules for every such path:
+
+* walk from WORKDIR with directory file descriptors, O_NOFOLLOW on every
+  component, O_NONBLOCK on the file;
+* accept only a regular file with link count 1 under a size cap, checked on the
+  open descriptor;
+* copy from that descriptor into a host-only staging directory and upload only
+  the copy;
+* build S3 keys from a fixed prefix and allow-listed components;
+* never print a rejected name unescaped, and never print a token, bucket name
+  or ARN.
+
+Standard library only; run with python3 -I. Exit codes (spec 3.5): 0 success,
+1 failure, 2 configuration or setup error.
+"""
+
+import concurrent.futures
+import datetime
+import errno
+import fcntl
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+
+NAME_RE = re.compile(r"[A-Za-z0-9._+:,=@%~-]+")
+RELEASE_RE = re.compile(r"[a-z]+(-[a-z]+)*")
+SKIP_SUFFIXES = (".lock", ".tmp", ".part")
+SIGINFO = ".siginfo"
+
+GiB = 1024 ** 3
+MAX_OBJECT = 10 * GiB
+MAX_DB = 2 * GiB
+MAX_LOG = 200 * 1024 ** 2
+MAX_DEPTH = 16
+MAX_ENTRIES = 500000
+CLI_TIMEOUT = 3600
+
+_print_lock = threading.Lock()
+
+
+class Fatal(Exception):
+    """An error with a message that is safe to print."""
+
+    def __init__(self, message, code=1):
+        super().__init__(message)
+        self.code = code
+
+
+class Rejected(Exception):
+    """A container-written path that must not be read."""
+
+
+# ---- Output -----------------------------------------------------------------
+
+def say(message):
+    with _print_lock:
+        sys.stdout.write("cache-sync: " + message + "\n")
+        sys.stdout.flush()
+
+
+def annotate(level, message):
+    with _print_lock:
+        sys.stdout.write("::%s::cache-sync: %s\n" % (level, message))
+        sys.stdout.flush()
+
+
+def shown(name):
+    """A hostile name, safe to print: one line, no workflow command."""
+    text = ascii(name)[:300]
+    # "##[command]" is recognised anywhere in a log line.
+    return text.replace("#", "\\x23")
+
+
+def scrub(text):
+    """Error text from a child process, with account details removed."""
+    for name in ("CI_BUCKET", "AWS_ROLE_READ", "AWS_ROLE_WRITE"):
+        value = os.environ.get(name)
+        if value:
+            text = text.replace(value, "***")
+    text = re.sub(r"arn:[^\s'\"]+", "***", text)
+    text = re.sub(r"(?<![0-9])[0-9]{12}(?![0-9])", "***", text)
+    text = re.sub(r"(AKIA|ASIA)[A-Z0-9]{16}", "***", text)
+    text = " ".join(text.split())
+    return text.encode("ascii", "backslashreplace").decode().replace("#", "\\x23")[-400:]
+
+
+# ---- Configuration ----------------------------------------------------------
+
+def env(name):
+    value = os.environ.get(name, "")
+    if not value:
+        raise Fatal("%s is not set" % name, 2)
+    return value
+
+
+def env_int(name, default, low, high):
+    value = os.environ.get(name, "") or str(default)
+    if not re.fullmatch(r"[0-9]{1,6}", value) or not low <= int(value) <= high:
+        raise Fatal("%s must be a number from %d to %d" % (name, low, high), 2)
+    return int(value)
+
+
+def inside(path, parent):
+    return path == parent or path.startswith(parent.rstrip("/") + "/")
+
+
+def workdir():
+    value = env("WORKDIR")
+    real = os.path.realpath(value)
+    if not os.path.isabs(value) or not os.path.isdir(real) or real == "/":
+        raise Fatal("WORKDIR must be an existing absolute directory", 2)
+    # The container can rewrite anything under WORKDIR, including these scripts.
+    if inside(SCRIPT_DIR, real):
+        raise Fatal("refusing to run from a copy inside WORKDIR", 2)
+    return real
+
+
+def under_workdir(path, what):
+    """Components of path below WORKDIR. The path is never resolved here."""
+    real = workdir()
+    given = os.environ["WORKDIR"].rstrip("/")
+    if os.path.isabs(path):
+        for base in (given, real):
+            if path.startswith(base + "/"):
+                path = path[len(base) + 1:]
+                break
+        else:
+            raise Fatal("%s must be under WORKDIR" % what, 2)
+    parts = path.rstrip("/").split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise Fatal("%s has an empty, '.' or '..' component" % what, 2)
+    return parts
+
+
+def outside_workdir(path, what):
+    real = os.path.realpath(path)
+    work = workdir()
+    if not os.path.isabs(path) or inside(real, work) or inside(work, real):
+        raise Fatal("%s must be absolute and separate from WORKDIR" % what, 2)
+    return real
+
+
+def state_dir():
+    """Host-only directory, mode 0700, shared by the steps of one job."""
+    base = outside_workdir(env("RUNNER_TEMP"), "RUNNER_TEMP")
+    path = os.path.join(base, "cache-sync")
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise Fatal("the state directory is not a directory of this user", 2)
+    os.chmod(path, 0o700)
+    return path
+
+
+def write_state(name, value):
+    path = os.path.join(state_dir(), name)
+    with open(path + ".new", "w", encoding="ascii") as out:
+        out.write(value + "\n")
+    os.replace(path + ".new", path)
+
+
+def read_state(name):
+    try:
+        with open(os.path.join(state_dir(), name), encoding="ascii") as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def require_cache_write():
+    if os.environ.get("CACHE_WRITE") != "1":
+        raise Fatal("refusing to write to the cache: CACHE_WRITE is not 1", 2)
+
+
+def release():
+    value = env("YOCTO_RELEASE")
+    if not RELEASE_RE.fullmatch(value):
+        raise Fatal("YOCTO_RELEASE must be lower-case letters and hyphens", 2)
+    config = os.environ.get("CI_KAS_CONFIG") or os.path.join(
+        SCRIPT_DIR, "..", "kas", "lyrical-wrynose-qemux86-64.yml")
+    config = os.path.realpath(config)
+    if inside(config, workdir()):
+        raise Fatal("the kas configuration must not be read from WORKDIR", 2)
+    try:
+        with open(config, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        raise Fatal("cannot read the kas configuration", 2) from None
+    found = set(re.findall(
+        r"^\s*(?:-\s+)?file:\s*kas/oeros-([a-z]+)-[a-z]+-[A-Za-z0-9_-]+\.yml\s*$",
+        text, re.MULTILINE))
+    if found != {value}:
+        raise Fatal("YOCTO_RELEASE does not match the kas configuration", 2)
+    return value
+
+
+def bucket():
+    value = env("CI_BUCKET")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", value):
+        raise Fatal("CI_BUCKET is not a bucket name", 2)
+    return value
+
+
+def tool_env():
+    """Environment for child tools: no AWS or Actions variables from the job."""
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith(("AWS_", "ACTIONS_", "PYTHON"))}
+
+
+# ---- AWS --------------------------------------------------------------------
+
+class AwsError(Exception):
+    def __init__(self, stderr):
+        super().__init__(scrub(stderr))
+        self.raw = stderr
+
+
+class Aws:
+    """The aws CLI with credentials from this job's own OIDC exchange.
+
+    The temporary credentials stay in memory and go to each aws process in its
+    environment. The OIDC token is on disk only during the exchange.
+    """
+
+    def __init__(self):
+        writing = os.environ.get("CACHE_WRITE") == "1"
+        self.role = env("AWS_ROLE_WRITE" if writing else "AWS_ROLE_READ")
+        if self.role.startswith("-") or any(c.isspace() for c in self.role):
+            raise Fatal("the role value is malformed", 2)
+        self.region = os.environ.get("CI_REGION") or os.environ.get("AWS_REGION", "")
+        if not re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]", self.region):
+            raise Fatal("CI_REGION is not set or not a region name", 2)
+        self.duration = env_int("CACHE_SESSION_SECONDS", 3600, 900, 3600)
+        self.token_url = env("ACTIONS_ID_TOKEN_REQUEST_URL")
+        self.token_bearer = env("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+        if not self.token_url.startswith(("https://", "http://127.0.0.1:")):
+            raise Fatal("the OIDC request URL is not https", 2)
+        self.home = os.path.join(state_dir(), "home-%d" % os.getpid())
+        shutil.rmtree(self.home, ignore_errors=True)
+        os.mkdir(self.home, 0o700)
+        self.lock = threading.Lock()
+        self.keys = None
+        self.expires = 0.0
+
+    def close(self):
+        self.keys = None
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def env(self, keys=None):
+        child = tool_env()
+        child.update({
+            "HOME": self.home,
+            "AWS_REGION": self.region,
+            "AWS_DEFAULT_REGION": self.region,
+            "AWS_CONFIG_FILE": os.devnull,
+            "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+            "AWS_EC2_METADATA_DISABLED": "true",
+            "AWS_PAGER": "",
+        })
+        child.update(keys or {})
+        return child
+
+    def _call(self, args, child_env, timeout=CLI_TIMEOUT):
+        try:
+            done = subprocess.run(["aws"] + args, env=child_env, cwd=self.home,
+                                  stdin=subprocess.DEVNULL, capture_output=True,
+                                  timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            raise AwsError("the aws command timed out") from None
+        except OSError:
+            raise AwsError("the aws command could not be run") from None
+        if done.returncode != 0:
+            raise AwsError(done.stderr.decode("utf-8", "replace"))
+        return done.stdout.decode("utf-8", "replace")
+
+    def _oidc_token(self):
+        sep = "&" if "?" in self.token_url else "?"
+        url = self.token_url + sep + urllib.parse.urlencode({"audience": "sts.amazonaws.com"})
+        request = urllib.request.Request(
+            url, headers={"Authorization": "bearer " + self.token_bearer})
+        error = "no answer"
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    return json.load(response)["value"]
+            except urllib.error.HTTPError as e:
+                error = "HTTP %d" % e.code
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                error = type(e).__name__
+            time.sleep(1 + 2 * attempt)
+        raise AwsError("could not get an OIDC token (%s)" % error)
+
+    def _renew(self):
+        token_file = os.path.join(self.home, "token")
+        fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(self._oidc_token())
+            started = time.time()
+            reply = self._call([
+                "sts", "assume-role-with-web-identity",
+                "--role-arn", self.role,
+                "--role-session-name", "ouroboros-cache-sync",
+                "--duration-seconds", str(self.duration),
+                "--web-identity-token", "file://" + token_file,
+                "--no-sign-request", "--output", "json"], self.env(), timeout=120)
+        finally:
+            os.unlink(token_file)
+        try:
+            creds = json.loads(reply)["Credentials"]
+            self.keys = {
+                "AWS_ACCESS_KEY_ID": creds["AccessKeyId"],
+                "AWS_SECRET_ACCESS_KEY": creds["SecretAccessKey"],
+                "AWS_SESSION_TOKEN": creds["SessionToken"],
+            }
+            expiry = datetime.datetime.fromisoformat(
+                creds["Expiration"].replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise AwsError("unexpected answer from STS") from None
+        self.expires = min(expiry, started + self.duration)
+        say("AWS session ready (%d s requested)" % self.duration)
+
+    def credentials(self, stale=None):
+        """Current keys, renewed when close to expiry or reported expired."""
+        margin = min(300, self.duration // 3)
+        with self.lock:
+            if (self.keys is None or self.keys is stale
+                    or self.expires - time.time() < margin):
+                self._renew()
+            return self.keys
+
+    def fresh(self):
+        with self.lock:
+            self.keys = None
+        return self.credentials()
+
+    def run(self, args):
+        keys = self.credentials()
+        try:
+            return self._call(args, self.env(keys))
+        except AwsError as e:
+            if "ExpiredToken" not in e.raw:
+                raise
+        return self._call(args, self.env(self.credentials(stale=keys)))
+
+
+# ---- Hostile files ----------------------------------------------------------
+
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def open_dir(parts, create=False):
+    """A descriptor for WORKDIR/parts, following no symlink below WORKDIR."""
+    fd = os.open(workdir(), DIR_FLAGS)
+    try:
+        for part in parts:
+            if create:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            try:
+                new = os.open(part, DIR_FLAGS, dir_fd=fd)
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise Rejected("a parent is a symlink or not a directory") from None
+                raise
+            os.close(fd)
+            fd = new
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def stage(dir_fd, name, target, cap):
+    """Copy dir_fd/name to target. Returns (device, inode, bytes copied)."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     dir_fd=dir_fd)
+    except FileNotFoundError:
+        raise
+    except OSError as e:
+        raise Rejected("a symlink" if e.errno == errno.ELOOP else "cannot be opened") from None
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise Rejected("not a regular file")
+        if info.st_nlink > 1:
+            raise Rejected("has more than one hard link")
+        if info.st_size > cap:
+            raise Rejected("larger than the size cap")
+        out_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        total = 0
+        try:
+            with os.fdopen(out_fd, "wb") as out:
+                while True:
+                    block = source.read(1024 * 1024)
+                    if not block:
+                        break
+                    total += len(block)
+                    if total > cap:
+                        raise Rejected("grew past the size cap")
+                    out.write(block)
+        except BaseException:
+            discard(target)
+            raise
+    return info.st_dev, info.st_ino, total
+
+
+def remove_original(dir_fd, name, dev, ino):
+    """Delete the file that was staged, unless the name now means another one."""
+    try:
+        info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if (info.st_dev, info.st_ino) == (dev, ino):
+            os.unlink(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+
+
+def discard(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def exists_at(dir_fd, name):
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError:
+        return False
+    return True
+
+
+# ---- Outbox upload ----------------------------------------------------------
+
+class Uploader:
+    def __init__(self, aws):
+        self.aws = aws
+        self.bucket = bucket()
+        rel = release()
+        base = under_workdir(env("CI_OUTBOX_DIR"), "CI_OUTBOX_DIR")
+        self.roots = [(base + ["sstate"], "sstate/%s/" % rel),
+                      (base + ["downloads"], "downloads/")]
+        self.staging = os.path.join(state_dir(), "staging-%d" % os.getpid())
+        shutil.rmtree(self.staging, ignore_errors=True)
+        os.mkdir(self.staging, 0o700)
+        self.jobs = env_int("CACHE_PARALLEL", 4, 1, 16)
+        self.lock = threading.Lock()
+        self.rejected = set()
+        self.failed = set()
+        self.uploaded = 0
+        self.bytes = 0
+        self.entries = 0
+        self.counter = 0
+
+    def reject(self, label, reason):
+        with self.lock:
+            if label in self.rejected:
+                return
+            self.rejected.add(label)
+        annotate("warning", "rejected %s: %s" % (shown(label), reason))
+
+    def scan(self):
+        """[(root parts, prefix, sub-directories, name)] of candidate files."""
+        found = []
+        self.entries = 0
+        for parts, prefix in self.roots:
+            try:
+                fd = open_dir(parts)
+            except FileNotFoundError:
+                continue
+            except (Rejected, OSError) as e:
+                self.reject(prefix, str(e) if isinstance(e, Rejected) else "cannot be opened")
+                continue
+            try:
+                self._walk(fd, parts, prefix, [], found)
+            except OSError:
+                self.reject(prefix, "cannot be listed")
+            finally:
+                os.close(fd)
+        return found
+
+    def _walk(self, fd, parts, prefix, subdirs, found):
+        with os.scandir(fd) as listing:
+            names = sorted(entry.name for entry in listing)
+        for name in names:
+            self.entries += 1
+            if self.entries > MAX_ENTRIES:
+                self.reject(prefix, "too many entries")
+                return
+            # Covers ".", ".." and the temporary names of the class.
+            if name.startswith(".") or name.endswith(SKIP_SUFFIXES):
+                continue
+            label = prefix + "/".join(subdirs + [name])
+            if not NAME_RE.fullmatch(name) or len(label) > 1024:
+                self.reject(label, "name outside the allow-list")
+                continue
+            try:
+                mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            except FileNotFoundError:
+                continue
+            except OSError:
+                self.reject(label, "cannot be examined")
+                continue
+            if stat.S_ISDIR(mode):
+                if len(subdirs) >= MAX_DEPTH:
+                    self.reject(label, "too deeply nested")
+                    continue
+                try:
+                    child = os.open(name, DIR_FLAGS, dir_fd=fd)
+                except OSError:
+                    self.reject(label, "cannot be opened as a directory")
+                    continue
+                try:
+                    self._walk(child, parts, prefix, subdirs + [name], found)
+                except OSError:
+                    self.reject(label, "cannot be listed")
+                finally:
+                    os.close(child)
+            elif stat.S_ISREG(mode):
+                found.append((parts, prefix, subdirs, name))
+            else:
+                self.reject(label, "a symlink or special file")
+
+    def upload(self, item):
+        """Upload one file. False only when it must be tried again."""
+        parts, prefix, subdirs, name = item
+        key = prefix + "/".join(subdirs + [name])
+        with self.lock:
+            self.counter += 1
+            target = os.path.join(self.staging, "obj-%d" % self.counter)
+        try:
+            fd = open_dir(parts + subdirs)
+        except FileNotFoundError:
+            return True
+        except (Rejected, OSError) as e:
+            self.reject(key, str(e) if isinstance(e, Rejected) else "cannot be opened")
+            return True
+        try:
+            # An archive must not reach S3 before its .siginfo, which may have
+            # appeared after the scan.
+            if not name.endswith(SIGINFO) and exists_at(fd, name + SIGINFO):
+                if not self.upload((parts, prefix, subdirs, name + SIGINFO)):
+                    return False
+                if key + SIGINFO in self.rejected:
+                    self.reject(key, "its .siginfo was rejected")
+                    return True
+            try:
+                dev, ino, size = stage(fd, name, target, MAX_OBJECT)
+            except FileNotFoundError:
+                return True
+            except Rejected as e:
+                self.reject(key, str(e))
+                return True
+            self.aws.run(["s3", "cp", target, "s3://%s/%s" % (self.bucket, key),
+                          "--only-show-errors"])
+            remove_original(fd, name, dev, ino)
+            with self.lock:
+                self.uploaded += 1
+                self.bytes += size
+                self.failed.discard(key)
+            say("uploaded %s (%d bytes)" % (key, size))
+            return True
+        except (AwsError, OSError) as e:
+            detail = str(e) if isinstance(e, AwsError) else errno.errorcode.get(e.errno, "?")
+            with self.lock:
+                self.failed.add(key)
+            annotate("warning", "upload of %s failed: %s" % (key, detail))
+            return False
+        finally:
+            os.close(fd)
+            discard(target)
+
+    def run_pass(self, give_up=lambda: False):
+        """One pass over the outbox, .siginfo first. Returns files left to do."""
+        found = self.scan()
+        left = 0
+        with concurrent.futures.ThreadPoolExecutor(self.jobs) as pool:
+            for siginfo in (True, False):
+                batch = [f for f in found if f[3].endswith(SIGINFO) == siginfo]
+
+                def one(item):
+                    if give_up():
+                        return False
+                    return self.upload(item)
+
+                left += sum(1 for ok in pool.map(one, batch) if not ok)
+        return left
+
+    def drain(self, timeout):
+        """Upload until nothing is left, or three passes in a row make no progress."""
+        deadline = time.time() + timeout
+        stuck = 0
+        while True:
+            before = self.uploaded
+            left = self.run_pass(lambda: time.time() > deadline)
+            found = [f for f in self.scan()
+                     if (f[1] + "/".join(f[2] + [f[3]])) not in self.rejected]
+            if not left and not found:
+                break
+            stuck = 0 if self.uploaded > before else stuck + 1
+            if stuck >= 3 or time.time() > deadline:
+                left = max(left, len(found))
+                break
+            time.sleep(min(2, max(0, deadline - time.time())))
+        return {"uploaded": self.uploaded, "bytes": self.bytes,
+                "failed": max(left, len(self.failed)), "rejected": len(self.rejected)}
+
+    def close(self):
+        shutil.rmtree(self.staging, ignore_errors=True)
+
+
+def cmd_push_loop():
+    require_cache_write()
+    state = state_dir()
+    lock = os.open(os.path.join(state, "loop.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise Fatal("a push loop is already running", 2) from None
+    interval = env_int("CACHE_PUSH_INTERVAL", 15, 1, 300)
+    stop = os.path.join(state, "stop")
+    aws = Aws()
+    uploader = None
+    try:
+        uploader = Uploader(aws)
+        aws.credentials()
+        write_state("loop.pid", str(os.getpid()))
+        write_state("ready", "1")
+        say("upload loop running")
+        while not os.path.exists(stop):
+            # Once told to stop, leave the rest to drain() and its deadline.
+            uploader.run_pass(lambda: os.path.exists(stop))
+            waited = 0.0
+            while waited < interval and not os.path.exists(stop):
+                time.sleep(0.2)
+                waited += 0.2
+        try:
+            timeout = int(read_state("stop"))
+        except ValueError:
+            timeout = 1800
+        say("draining the outbox")
+        result = uploader.drain(timeout)
+        write_state("result", json.dumps(result))
+    finally:
+        if uploader:
+            uploader.close()
+        aws.close()
+    return 0
+
+
+def cmd_push_start():
+    require_cache_write()
+    state = state_dir()
+    # Fail in this step, not in the background, on a bad configuration.
+    release()
+    bucket()
+    base = under_workdir(env("CI_OUTBOX_DIR"), "CI_OUTBOX_DIR")
+    for sub in ("sstate", "downloads"):
+        try:
+            os.close(open_dir(base + [sub], create=True))
+        except Rejected as e:
+            raise Fatal("cannot create the outbox: %s" % e) from None
+    for name in ("stop", "ready", "result", "drain", "loop.pid"):
+        discard(os.path.join(state, name))
+    log_path = os.path.join(state, "push.log")
+    with open(log_path, "wb") as log:
+        child = subprocess.Popen(
+            [sys.executable, "-I", "-B", os.path.realpath(__file__), "push-loop"],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            start_new_session=True, cwd=state)
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        if read_state("ready"):
+            say("upload loop started")
+            return 0
+        if child.poll() is not None:
+            break
+        time.sleep(0.2)
+    if child.poll() is None:
+        child.kill()
+    show_log(log_path)
+    raise Fatal("the upload loop did not start")
+
+
+def show_log(path):
+    try:
+        with open(path, "rb") as f:
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except FileNotFoundError:
+        return
+    # The loop wrote every line through say() and annotate().
+    for line in lines[-200:]:
+        sys.stdout.write("  | " + line + "\n")
+    sys.stdout.flush()
+
+
+def loop_is_running():
+    fd = os.open(os.path.join(state_dir(), "loop.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def cmd_drain():
+    require_cache_write()
+    write_state("drain", "failed")
+    if not read_state("ready"):
+        raise Fatal("the upload loop was never started")
+    timeout = env_int("CACHE_DRAIN_TIMEOUT", 1800, 1, 14400)
+    died = not loop_is_running() and not read_state("result")
+    write_state("stop", str(timeout))
+    deadline = time.time() + timeout + 60
+    while loop_is_running() and time.time() < deadline:
+        time.sleep(0.2)
+    show_log(os.path.join(state_dir(), "push.log"))
+    if loop_is_running():
+        raise Fatal("the upload loop did not finish in time")
+    text = read_state("result")
+    if died or not text:
+        # Save what can be saved, and still fail.
+        aws = Aws()
+        uploader = None
+        try:
+            uploader = Uploader(aws)
+            uploader.drain(timeout)
+        finally:
+            if uploader:
+                uploader.close()
+            aws.close()
+        raise Fatal("the upload loop died early")
+    result = json.loads(text)
+    say("uploaded %d files, %d bytes; %d failed, %d rejected" % (
+        result["uploaded"], result["bytes"], result["failed"], result["rejected"]))
+    if result["failed"] or result["rejected"]:
+        raise Fatal("the outbox was not fully uploaded")
+    write_state("drain", "ok")
+    return 0
+
+
+# ---- Pull -------------------------------------------------------------------
+
+def tree_size(path):
+    count = size = 0
+    for root, _, files in os.walk(path):
+        for name in files:
+            count += 1
+            size += os.lstat(os.path.join(root, name)).st_size
+    return count, size
+
+
+def cmd_pull():
+    rel = release()
+    name = bucket()
+    base = under_workdir(env("CI_MIRROR_DIR"), "CI_MIRROR_DIR")
+    targets = []
+    for sub, prefix in (("sstate", "sstate/%s/" % rel), ("downloads", "downloads/")):
+        try:
+            fd = open_dir(base + [sub], create=True)
+        except Rejected as e:
+            raise Fatal("cannot create the mirror directory: %s" % e) from None
+        try:
+            # sync follows symlinks, so only into a directory nobody has filled.
+            with os.scandir(fd) as listing:
+                if next(listing, None) is not None:
+                    raise Fatal("the mirror directory is not empty; pull runs before the build", 2)
+        finally:
+            os.close(fd)
+        targets.append((prefix, os.path.join(workdir(), *base, sub)))
+    aws = Aws()
+    try:
+        for prefix, path in targets:
+            started = time.time()
+            aws.fresh()
+            aws.run(["s3", "sync", "s3://%s/%s" % (name, prefix), path,
+                     "--only-show-errors", "--no-follow-symlinks"])
+            count, size = tree_size(path)
+            say("pulled %s: %d files, %d bytes in %d s" % (
+                prefix, count, size, time.time() - started))
+    finally:
+        aws.close()
+    return 0
+
+
+# ---- Hash equivalence database ----------------------------------------------
+
+def check_database(path, budget=900):
+    """True when SQLite finds the database sound and it has at least one table."""
+    deadline = time.time() + budget
+    try:
+        db = sqlite3.connect(path)
+        try:
+            db.set_progress_handler(lambda: time.time() > deadline, 100000)
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA cell_size_check=ON")
+            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                return False
+            return db.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0] > 0
+        finally:
+            db.close()
+    except (sqlite3.Error, ValueError):
+        return False
+
+
+def decompress(source, target):
+    """zstd -d with an output cap. False when the input is bad or too large."""
+    total = 0
+    with subprocess.Popen(["zstd", "-dcq", "--", source], env=tool_env(),
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        with open(target, "xb") as out:
+            while True:
+                block = proc.stdout.read(1024 * 1024)
+                if not block:
+                    break
+                total += len(block)
+                if total > MAX_DB:
+                    proc.kill()
+                    return False
+                out.write(block)
+    return proc.returncode == 0
+
+
+def db_location():
+    parts = under_workdir(env("CI_HASHSERV_DB"), "CI_HASHSERV_DB")
+    return parts[:-1], parts[-1]
+
+
+def scratch(name):
+    path = os.path.join(state_dir(), "%s-%d" % (name, os.getpid()))
+    shutil.rmtree(path, ignore_errors=True)
+    os.mkdir(path, 0o700)
+    return path
+
+
+def cmd_restore():
+    rel = release()
+    name = bucket()
+    parts, base = db_location()
+    if not shutil.which("zstd"):
+        raise Fatal("zstd is not installed on this host", 2)
+    # Stays "error", which blocks the save, unless one of the outcomes below.
+    write_state("restore", "error")
+    work = scratch("restore")
+    aws = Aws()
+    try:
+        fd = open_dir(parts, create=True)
+        try:
+            if any(exists_at(fd, base + s) for s in ("", "-wal", "-shm", "-journal")):
+                raise Fatal("a database already exists; restore runs before the build")
+            packed = os.path.join(work, "db.zst")
+            try:
+                aws.run(["s3api", "get-object", "--bucket", name,
+                         "--key", "hashserv/%s/db.sqlite.zst" % rel, packed])
+            except AwsError as e:
+                if "(NoSuchKey)" in e.raw:
+                    write_state("restore", "absent")
+                    annotate("warning", "no saved hash database; a new one will be started")
+                else:
+                    annotate("warning", "restore failed, so this job will not save "
+                             "the hash database: %s" % e)
+                return 0
+            plain = os.path.join(work, "db.sqlite")
+            if not decompress(packed, plain) or not check_database(plain):
+                write_state("restore", "corrupt")
+                annotate("warning", "the saved hash database is damaged; a new one will be started")
+                return 0
+            out = os.open(base, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                          0o644, dir_fd=fd)
+            with open(plain, "rb") as source, os.fdopen(out, "wb") as target:
+                shutil.copyfileobj(source, target)
+            write_state("restore", "ok")
+            say("restored the hash database (%d bytes)" % os.path.getsize(plain))
+            return 0
+        finally:
+            os.close(fd)
+    except Rejected as e:
+        raise Fatal("cannot place the database: %s" % e) from None
+    finally:
+        aws.close()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def containers_running():
+    try:
+        done = subprocess.run(["docker", "ps", "--quiet"], env=tool_env(),
+                              capture_output=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return done.returncode != 0 or bool(done.stdout.strip())
+
+
+def skip(reason, code):
+    annotate("warning", "not saving the hash database: " + reason)
+    return code
+
+
+def cmd_save(build_exit):
+    require_cache_write()
+    if not re.fullmatch(r"[0-9]{1,3}", build_exit):
+        raise Fatal("usage: hashserv-save <build exit code>", 2)
+    rel = release()
+    name = bucket()
+    parts, base = db_location()
+    if build_exit not in ("0", "1"):
+        return skip("the build did not stop cleanly (exit %s)" % build_exit, 0)
+    if read_state("restore") not in ("ok", "absent", "corrupt"):
+        return skip("the restore failed or did not run", 1)
+    if read_state("drain") != "ok":
+        return skip("the outbox drain failed or did not run", 1)
+    if containers_running():
+        return skip("a container is running, or docker did not answer", 1)
+    work = scratch("save")
+    aws = None
+    try:
+        try:
+            fd = open_dir(parts)
+        except FileNotFoundError:
+            return skip("there is no database", 0)
+        try:
+            if exists_at(fd, base + "-journal"):
+                return skip("a rollback journal is left over", 1)
+            raw = os.path.join(work, "raw.sqlite")
+            try:
+                stage(fd, base, raw, MAX_DB)
+            except FileNotFoundError:
+                return skip("there is no database", 0)
+            try:
+                stage(fd, base + "-wal", raw + "-wal", MAX_DB)
+            except FileNotFoundError:
+                pass
+        finally:
+            os.close(fd)
+        backup = os.path.join(work, "db.sqlite")
+        try:
+            source = sqlite3.connect(raw)
+            target = sqlite3.connect(backup)
+            try:
+                source.execute("PRAGMA trusted_schema=OFF")
+                source.backup(target)
+            finally:
+                target.close()
+                source.close()
+        except sqlite3.Error:
+            return skip("the database cannot be backed up", 1)
+        if not check_database(backup):
+            return skip("the database fails the integrity check", 1)
+        packed = os.path.join(work, "db.sqlite.zst")
+        subprocess.run(["zstd", "-q", "-o", packed, "--", backup], env=tool_env(),
+                       check=True, timeout=CLI_TIMEOUT)
+        aws = Aws()
+        aws.run(["s3", "cp", packed,
+                 "s3://%s/hashserv/%s/db.sqlite.zst" % (name, rel), "--only-show-errors"])
+        say("saved the hash database (%d bytes compressed)" % os.path.getsize(packed))
+        return 0
+    except Rejected as e:
+        return skip(str(e), 1)
+    finally:
+        if aws:
+            aws.close()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---- Logs -------------------------------------------------------------------
+
+def cmd_collect_logs(dest, sources):
+    target_dir = outside_workdir(dest, "the log destination")
+    os.makedirs(target_dir, mode=0o700, exist_ok=True)
+    rejected = 0
+    for source in sources:
+        try:
+            parts = under_workdir(source, "a log path")
+            if not all(NAME_RE.fullmatch(p) for p in parts):
+                raise Rejected("name outside the allow-list")
+            flat = "__".join(parts).lstrip(".") or "log"
+            fd = open_dir(parts[:-1])
+            try:
+                _, _, size = stage(fd, parts[-1], os.path.join(target_dir, flat[-200:]), MAX_LOG)
+            finally:
+                os.close(fd)
+            say("collected %s (%d bytes)" % (flat, size))
+        except FileNotFoundError:
+            say("no log at %s" % shown(source))
+        except (Rejected, Fatal, OSError) as e:
+            rejected += 1
+            reason = str(e) if isinstance(e, (Rejected, Fatal)) else "cannot be copied"
+            annotate("warning", "did not collect %s: %s" % (shown(source), reason))
+    return 1 if rejected else 0
+
+
+# ---- Main -------------------------------------------------------------------
+
+def main(argv):
+    command, rest = (argv[0], argv[1:]) if argv else ("", [])
+    simple = {"pull": cmd_pull, "push-start": cmd_push_start, "push-loop": cmd_push_loop,
+              "drain": cmd_drain, "hashserv-restore": cmd_restore}
+    if command in simple and not rest:
+        return simple[command]()
+    if command == "hashserv-save" and len(rest) == 1:
+        return cmd_save(rest[0])
+    if command == "collect-logs" and len(rest) >= 2:
+        return cmd_collect_logs(rest[0], rest[1:])
+    raise Fatal("usage: cache-sync.sh pull|push-start|push-loop|drain|hashserv-restore|"
+                "hashserv-save <exit>|collect-logs <dest> <file>...", 2)
+
+
+if __name__ == "__main__":
+    os.umask(0o022)
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Fatal as e:
+        annotate("error", str(e))
+        sys.exit(e.code)
+    except AwsError as e:
+        annotate("error", str(e))
+        sys.exit(1)
+    except Exception as e:  # The message could hold a bucket name or a hostile path.
+        frame = e.__traceback__
+        while frame.tb_next:
+            frame = frame.tb_next
+        annotate("error", "unexpected %s at line %d" % (type(e).__name__, frame.tb_lineno))
+        sys.exit(1)

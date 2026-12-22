@@ -1,0 +1,691 @@
+#!/usr/bin/env python3
+"""check-cache-sync.py - offline tests for cache-sync.sh and cache-sync.py.
+
+A stub aws and a stub docker go first on PATH, and a local server stands in for
+GitHub's OIDC endpoint, so nothing reaches AWS or GitHub. Needs bash, zstd and
+Python 3.10 or later. Run: python3 -I ci/scripts/check-cache-sync.py
+"""
+
+import http.server
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+SCRIPTS = os.path.dirname(os.path.realpath(__file__))
+SCRIPT = os.path.join(SCRIPTS, "cache-sync.sh")
+BUCKET = "stub-bucket-name"
+ROLE_READ = "arn:stub:role/read-role"
+ROLE_WRITE = "arn:stub:role/write-role"
+OIDC_TOKEN = "stub-oidc-token-value"
+SECRET_KEY = "stub-secret-access-key"
+SECRET = "host file that must never be uploaded"
+
+STUB_AWS = r'''#!/usr/bin/env python3
+import datetime, fcntl, json, os, shutil, sys
+
+root = os.environ["STUB_DIR"]
+args = sys.argv[1:]
+with open(os.path.join(root, "control.json")) as f:
+    control = json.load(f)
+
+def once(name):
+    """True the first time only."""
+    try:
+        os.close(os.open(os.path.join(root, "once-" + name), os.O_CREAT | os.O_EXCL))
+        return True
+    except FileExistsError:
+        return False
+
+def fail(code, message="stub failure"):
+    sys.stderr.write("An error occurred (%s) when calling the operation: %s %s %s\n"
+                     % (code, message, os.environ.get("STUB_LEAK", ""), "s3://stub-bucket-name/x"))
+    sys.exit(254)
+
+def option(name):
+    return args[args.index(name) + 1]
+
+def store(url):
+    return os.path.join(root, "s3", url[len("s3://"):])
+
+with open(os.path.join(root, "calls.jsonl"), "a") as log:
+    fcntl.flock(log, fcntl.LOCK_EX)
+    log.write(json.dumps({"args": args, "env": {k: v for k, v in os.environ.items()
+              if k.startswith(("AWS_", "ACTIONS_")) or k == "HOME"}}) + "\n")
+
+if args[:2] == ["sts", "assume-role-with-web-identity"]:
+    with open(option("--web-identity-token")[len("file://"):]) as f:
+        if f.read() != "stub-oidc-token-value":
+            fail("InvalidIdentityToken")
+    expiry = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+        seconds=control.get("expiry_seconds", 3600))
+    print(json.dumps({"Credentials": {
+        "AccessKeyId": "stub-access-key-id", "SecretAccessKey": "stub-secret-access-key",
+        "SessionToken": "stub-session-token", "Expiration": expiry.isoformat()}}))
+elif os.environ.get("AWS_SESSION_TOKEN") != "stub-session-token":
+    fail("NoCredentials")
+elif args[:2] == ["s3", "cp"]:
+    source, target = args[2], args[3]
+    if control.get("expire_once") and once("expired"):
+        fail("ExpiredToken", "the provided token has expired")
+    if control.get("fail_match") and control["fail_match"] in target:
+        fail("AccessDenied")
+    hook = control.get("hook")
+    if hook and once("hook"):
+        for step in hook:
+            if step[0] == "rename":
+                os.rename(step[1], step[2])
+            elif step[0] == "symlink":
+                os.symlink(step[1], step[2])
+    with open(os.path.join(root, "order"), "a") as log:
+        log.write(target.split("/", 3)[3] + "\n")
+    os.makedirs(os.path.dirname(store(target)), exist_ok=True)
+    shutil.copyfile(source, store(target))
+elif args[:2] == ["s3", "sync"]:
+    source, target = store(args[2]), args[3]
+    if control.get("sync_error"):
+        fail("AccessDenied")
+    if os.path.isdir(source):
+        shutil.copytree(source, target, dirs_exist_ok=True)
+elif args[:2] == ["s3api", "get-object"]:
+    error = control.get("get_error")
+    if error == "network":
+        sys.stderr.write("Could not connect to the endpoint URL\n")
+        sys.exit(255)
+    if error:
+        fail(error)
+    source = os.path.join(root, "s3", option("--bucket"), option("--key"))
+    if not os.path.isfile(source):
+        fail("NoSuchKey")
+    shutil.copyfile(source, args[-1])
+    print("{}")
+else:
+    fail("Unknown")
+'''
+
+STUB_DOCKER = '''#!/bin/sh
+cat "$STUB_DIR/containers" 2>/dev/null || true
+'''
+
+
+class Oidc(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        good = (self.headers.get("Authorization") == "bearer stub-request-token"
+                and "audience=sts.amazonaws.com" in self.path)
+        body = json.dumps({"value": OIDC_TOKEN}).encode()
+        self.send_response(200 if good else 403)
+        self.end_headers()
+        self.wfile.write(body if good else b"{}")
+
+    def log_message(self, *args):
+        pass
+
+
+def load_helper():
+    spec = importlib.util.spec_from_file_location("cache_sync", os.path.join(SCRIPTS, "cache-sync.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Oidc)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="cache-sync-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.stub = self.path("stub")
+        self.work = self.path("work")
+        self.runner_temp = self.path("runner-temp")
+        self.outbox = os.path.join(self.work, "outbox")
+        self.host = self.path("host")
+        for d in (self.path("bin"), self.stub, self.work, self.runner_temp, self.host):
+            os.makedirs(d)
+        for name, text in (("aws", STUB_AWS), ("docker", STUB_DOCKER)):
+            with open(self.path("bin", name), "w") as f:
+                f.write(text)
+            os.chmod(self.path("bin", name), 0o755)
+        self.write(os.path.join(self.host, "secret"), SECRET)
+        self.control()
+        self.env = {
+            "PATH": self.path("bin") + ":" + os.environ["PATH"],
+            "STUB_DIR": self.stub,
+            "WORKDIR": self.work,
+            "RUNNER_TEMP": self.runner_temp,
+            "CI_BUCKET": BUCKET,
+            "CI_REGION": "us-east-2",
+            "YOCTO_RELEASE": "wrynose",
+            "AWS_ROLE_READ": ROLE_READ,
+            "AWS_ROLE_WRITE": ROLE_WRITE,
+            "ACTIONS_ID_TOKEN_REQUEST_URL":
+                "http://127.0.0.1:%d/token?v=1" % self.server.server_address[1],
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "stub-request-token",
+            "CI_MIRROR_DIR": os.path.join(self.work, "mirror"),
+            "CI_OUTBOX_DIR": self.outbox,
+            "CI_HASHSERV_DB": os.path.join(self.work, "build", "cache", "hashserv.db"),
+            "CACHE_WRITE": "1",
+            "CACHE_PUSH_INTERVAL": "1",
+            "CACHE_DRAIN_TIMEOUT": "60",
+            "no_proxy": "127.0.0.1",
+        }
+        self.output = ""
+        self.addCleanup(self.stop_loop)
+
+    # ---- helpers
+
+    def path(self, *parts):
+        return os.path.join(self.tmp, *parts)
+
+    def write(self, path, text="data"):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def read(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def control(self, **values):
+        with open(os.path.join(self.stub, "control.json"), "w") as f:
+            json.dump(values, f)
+
+    def run_sync(self, *args, rc=0, **env):
+        merged = dict(self.env, **env)
+        merged = {k: v for k, v in merged.items() if v is not None}
+        done = subprocess.run([SCRIPT, *args], env=merged, capture_output=True,
+                              text=True, timeout=120)
+        out = done.stdout + done.stderr
+        self.output += out
+        self.assertEqual(done.returncode, rc, out)
+        for secret in (BUCKET, ROLE_READ, ROLE_WRITE, OIDC_TOKEN, SECRET_KEY, "stub-request-token"):
+            self.assertNotIn(secret, out)
+        for line in out.splitlines():
+            self.assertNotIn("##[", line)
+            if line.startswith("::"):
+                self.assertRegex(line, r"^::(error|warning)::cache-sync(\.sh)?: ")
+        return out
+
+    def calls(self, *prefix):
+        try:
+            with open(os.path.join(self.stub, "calls.jsonl")) as f:
+                found = [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+        return [c for c in found if c["args"][:len(prefix)] == list(prefix)]
+
+    def s3(self):
+        """{key: content} of the stub bucket."""
+        base = os.path.join(self.stub, "s3", BUCKET)
+        result = {}
+        for root, _, files in os.walk(base):
+            for name in files:
+                full = os.path.join(root, name)
+                with open(full, "rb") as f:
+                    result[os.path.relpath(full, base)] = f.read()
+        return result
+
+    def put(self, key, data):
+        path = os.path.join(self.stub, "s3", BUCKET, key)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def out(self, *parts):
+        return os.path.join(self.outbox, *parts)
+
+    def state(self, name):
+        return os.path.join(self.runner_temp, "cache-sync", name)
+
+    def stop_loop(self):
+        try:
+            os.kill(int(self.read(self.state("loop.pid"))), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+
+    def push(self, setup, rc=0, parallel="4"):
+        """Start the loop, fill the outbox while it sleeps, drain."""
+        self.run_sync("push-start", CACHE_PUSH_INTERVAL="300", CACHE_PARALLEL=parallel)
+        time.sleep(0.5)  # let the first, empty pass finish
+        setup()
+        return self.run_sync("drain", rc=rc)
+
+    def nothing_leaked(self):
+        for data in self.s3().values():
+            self.assertNotIn(SECRET.encode(), data)
+
+
+class Upload(Base):
+    def test_upload_order_keys_and_cleanup(self):
+        name = "sstate:zlib-native:x86_64-linux:1.3.1:r0:x86_64:14:abc_populate_sysroot.tar.zst"
+
+        def fill():
+            self.write(self.out("sstate", "universal", "ab", "cd", name), "archive")
+            self.write(self.out("sstate", "universal", "ab", "cd", name + ".siginfo"), "info")
+            self.write(self.out("sstate", "aa", "other.tar.zst.siginfo"), "info2")
+            self.write(self.out("downloads", "zlib-1.3.1+git~1.tar.xz"), "source")
+            for skipped in (".partial", "x.tmp", "y.lock", "z.part"):
+                self.write(self.out("downloads", skipped))
+
+        out = self.push(fill, parallel="1")
+        self.assertEqual(sorted(self.s3()), sorted([
+            "sstate/wrynose/universal/ab/cd/" + name,
+            "sstate/wrynose/universal/ab/cd/" + name + ".siginfo",
+            "sstate/wrynose/aa/other.tar.zst.siginfo",
+            "downloads/zlib-1.3.1+git~1.tar.xz"]))
+        order = self.read(os.path.join(self.stub, "order")).split()
+        self.assertEqual([k.endswith(".siginfo") for k in order], [True, True, False, False])
+        self.assertEqual(sorted(os.listdir(self.out("downloads"))),
+                         [".partial", "x.tmp", "y.lock", "z.part"])
+        self.assertEqual(os.listdir(self.out("sstate", "universal", "ab", "cd")), [])
+        self.assertIn("0 failed, 0 rejected", out)
+        self.assertEqual(self.read(self.state("drain")).strip(), "ok")
+
+    def test_uploads_while_the_loop_runs(self):
+        self.run_sync("push-start")
+        self.write(self.out("downloads", "early.tar.gz"))
+        deadline = time.time() + 30
+        while time.time() < deadline and "downloads/early.tar.gz" not in self.s3():
+            time.sleep(0.2)
+        self.assertIn("downloads/early.tar.gz", self.s3())
+        self.run_sync("drain")
+
+    def test_credentials_are_isolated(self):
+        out = self.push(lambda: self.write(self.out("downloads", "a")),)
+        self.assertIn("uploaded downloads/a", out)
+        sts = self.calls("sts")
+        self.assertEqual(len(sts), 1)
+        self.assertIn(ROLE_WRITE, sts[0]["args"])
+        self.assertNotIn("AWS_ACCESS_KEY_ID", sts[0]["env"])
+        for call in self.calls():
+            self.assertNotIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN", call["env"])
+            self.assertNotIn("AWS_ROLE_WRITE", call["env"])
+            self.assertTrue(call["env"]["HOME"].startswith(self.runner_temp))
+        left = os.listdir(self.state(""))
+        self.assertFalse([n for n in left if n.startswith(("home-", "staging-"))], left)
+        self.assertEqual(os.stat(self.state("")).st_mode & 0o777, 0o700)
+
+    def test_static_keys_from_the_job_are_dropped(self):
+        self.run_sync("pull", AWS_ACCESS_KEY_ID="static", AWS_SECRET_ACCESS_KEY="static",
+                      AWS_SESSION_TOKEN="static", AWS_PROFILE="other")
+        for call in self.calls():
+            self.assertNotIn("static", call["env"].values())
+            self.assertNotIn("AWS_PROFILE", call["env"])
+
+    def test_symlinked_file(self):
+        def fill():
+            os.symlink(os.path.join(self.host, "secret"), self.out("downloads", "link"))
+            os.symlink(os.path.join(self.host, "secret"), self.out("sstate", "a.tar.zst.siginfo"))
+            self.write(self.out("sstate", "a.tar.zst"), "archive")
+
+        out = self.push(fill, rc=1)
+        self.assertIn("a symlink", out)
+        self.assertNotIn("downloads/link", self.s3())
+        # The archive is held back: its .siginfo exists but cannot be uploaded.
+        self.assertEqual(self.s3(), {})
+        self.assertTrue(os.path.exists(self.out("sstate", "a.tar.zst")))
+        self.assertNotEqual(self.read(self.state("drain")).strip(), "ok")
+
+    def test_symlinked_parent(self):
+        self.write(os.path.join(self.host, "dir", "obj"), SECRET)
+        out = self.push(lambda: os.symlink(os.path.join(self.host, "dir"),
+                                           self.out("sstate", "sub")), rc=1)
+        self.assertIn("rejected", out)
+        self.assertEqual(self.s3(), {})
+
+    def test_symlinked_outbox_root(self):
+        self.write(os.path.join(self.host, "dir", "obj"), SECRET)
+
+        def swap():
+            os.rmdir(self.out("downloads"))
+            os.symlink(os.path.join(self.host, "dir"), self.out("downloads"))
+
+        self.push(swap, rc=1)
+        self.assertEqual(self.s3(), {})
+        self.assertEqual(self.read(os.path.join(self.host, "dir", "obj")), SECRET)
+
+    def test_parent_swapped_between_scan_and_open(self):
+        self.write(os.path.join(self.host, "dir", "second"), SECRET)
+
+        def fill():
+            self.write(self.out("sstate", "a", "first"), "one")
+            self.write(self.out("sstate", "b", "second"), "two")
+            self.control(hook=[["rename", self.out("sstate", "b"), self.out("moved")],
+                               ["symlink", os.path.join(self.host, "dir"), self.out("sstate", "b")]])
+
+        self.push(fill, rc=1, parallel="1")
+        self.assertEqual(list(self.s3()), ["sstate/wrynose/a/first"])
+        self.assertTrue(os.path.exists(os.path.join(self.host, "dir", "second")))
+
+    def test_swap_during_upload(self):
+        original = self.out("downloads", "obj")
+
+        def fill():
+            self.write(original, "the real content")
+            self.control(hook=[["rename", original, self.out("kept")],
+                               ["symlink", os.path.join(self.host, "secret"), original]])
+
+        out = self.push(fill, rc=1)
+        self.assertEqual(self.s3(), {"downloads/obj": b"the real content"})
+        # The replacement is neither deleted as if uploaded nor followed.
+        self.assertTrue(os.path.islink(original))
+        self.assertIn("rejected", out)
+        self.nothing_leaked()
+
+    def test_fifo(self):
+        out = self.push(lambda: os.mkfifo(self.out("downloads", "pipe")), rc=1)
+        self.assertIn("special file", out)
+        self.assertEqual(self.s3(), {})
+
+    def test_hard_link(self):
+        out = self.push(lambda: os.link(os.path.join(self.host, "secret"),
+                                        self.out("downloads", "hard")), rc=1)
+        self.assertIn("hard link", out)
+        self.assertEqual(self.s3(), {})
+
+    def test_hostile_names(self):
+        def fill():
+            self.write(self.out("downloads", "evil\n::error::pwned"))
+            self.write(self.out("downloads", "##[error]pwned"))
+            self.write(self.out("sstate", "dir\n::stop-commands::x", "obj"))
+            self.write(self.out("downloads", "with space"))
+            with open(os.fsencode(self.out("downloads")) + b"/bad\xff", "w"):
+                pass
+
+        out = self.push(fill, rc=1)
+        self.assertEqual(self.s3(), {})
+        self.assertIn("5 rejected", out)
+        self.assertNotIn("\n::error::pwned", out)
+        self.assertNotIn("\n::stop-commands", out)
+
+    def test_dot_dot(self):
+        self.run_sync("push-start", rc=2, CI_OUTBOX_DIR=self.work + "/x/../../host")
+        self.run_sync("push-start", rc=2, CI_OUTBOX_DIR=self.host)
+        self.run_sync("pull", rc=2, CI_MIRROR_DIR=self.work + "/../host/m")
+        self.write(self.out("downloads", "..hidden"))
+        self.push(lambda: None)
+        self.assertEqual(self.s3(), {})
+
+    def test_expired_session_is_renewed(self):
+        self.control(expire_once=True)
+        out = self.push(lambda: self.write(self.out("downloads", "a")))
+        self.assertIn("downloads/a", self.s3())
+        self.assertEqual(len(self.calls("sts")), 2, out)
+
+    def test_renews_before_expiry(self):
+        self.control(expiry_seconds=100)
+        self.push(lambda: [self.write(self.out("downloads", n)) for n in "ab"], parallel="1")
+        self.assertEqual(len(self.calls("sts")), 3)
+
+    def test_session_seconds(self):
+        self.run_sync("pull", CACHE_SESSION_SECONDS="900")
+        args = self.calls("sts")[0]["args"]
+        self.assertEqual(args[args.index("--duration-seconds") + 1], "900")
+        self.run_sync("pull", rc=2, CACHE_SESSION_SECONDS="60", CI_MIRROR_DIR=self.work + "/m2")
+
+    def test_upload_failure_keeps_the_file_and_fails_the_drain(self):
+        self.control(fail_match="broken")
+
+        def fill():
+            self.write(self.out("sstate", "broken.siginfo"))
+            self.write(self.out("sstate", "broken"))
+            self.write(self.out("downloads", "good"))
+
+        out = self.push(fill, rc=1)
+        self.assertIn("AccessDenied", out)
+        self.assertEqual(list(self.s3()), ["downloads/good"])
+        # No archive without its .siginfo.
+        self.assertEqual(sorted(os.listdir(self.out("sstate"))), ["broken", "broken.siginfo"])
+
+    def test_loop_died_early(self):
+        self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
+        time.sleep(0.5)
+        os.kill(int(self.read(self.state("loop.pid"))), signal.SIGKILL)
+        self.write(self.out("downloads", "left"))
+        out = self.run_sync("drain", rc=1)
+        self.assertIn("died early", out)
+        self.assertIn("downloads/left", self.s3())
+        self.assertNotEqual(self.read(self.state("drain")).strip(), "ok")
+
+    def test_drain_without_loop(self):
+        self.run_sync("drain", rc=1)
+
+    def test_loop_that_cannot_start_fails_the_step(self):
+        out = self.run_sync("push-start", rc=1, ACTIONS_ID_TOKEN_REQUEST_TOKEN="wrong")
+        self.assertIn("HTTP 403", out)
+
+    def test_cache_write_unset(self):
+        for value in (None, "0", "true"):
+            for args in (["push-start"], ["push-loop"], ["drain"], ["hashserv-save", "0"]):
+                out = self.run_sync(*args, rc=2, CACHE_WRITE=value)
+                self.assertIn("CACHE_WRITE", out)
+        # The helper refuses on its own too.
+        done = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "cache-sync.py"),
+                               "push-loop"], env=dict(self.env, CACHE_WRITE="0"),
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_bad_release_name(self):
+        for value in ("", "Wrynose", "wry/nose", "..", "wrynose\n", "wrynose-", "scarthgap", None):
+            for args in (["pull"], ["push-start"], ["hashserv-restore"], ["hashserv-save", "0"]):
+                self.run_sync(*args, rc=2, YOCTO_RELEASE=value)
+        self.assertEqual(self.calls(), [])
+
+    def test_refuses_to_run_from_inside_workdir(self):
+        copy = os.path.join(self.work, "copy")
+        os.makedirs(copy)
+        for name in ("cache-sync.sh", "cache-sync.py"):
+            shutil.copy(os.path.join(SCRIPTS, name), copy)
+        done = subprocess.run([os.path.join(copy, "cache-sync.sh"), "pull"], env=self.env,
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.run_sync("pull", rc=2, RUNNER_TEMP=self.work)
+        self.assertEqual(self.calls(), [])
+
+
+class Pull(Base):
+    def test_empty_bucket(self):
+        out = self.run_sync("pull", CACHE_WRITE="0")
+        self.assertIn("0 files, 0 bytes", out)
+        self.assertEqual(os.listdir(os.path.join(self.work, "mirror", "sstate")), [])
+        self.assertIn(ROLE_READ, self.calls("sts")[0]["args"])
+
+    def test_copies_this_release_and_downloads(self):
+        self.put("sstate/wrynose/aa/obj", b"12345")
+        self.put("sstate/scarthgap/aa/other", b"x")
+        self.put("downloads/src.tar.gz", b"123")
+        out = self.run_sync("pull", CACHE_WRITE=None)
+        self.assertIn("1 files, 5 bytes", out)
+        self.assertEqual(self.read(os.path.join(self.work, "mirror", "sstate", "aa", "obj")), "12345")
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "mirror", "downloads", "src.tar.gz")))
+
+    def test_refuses_a_filled_or_linked_directory(self):
+        self.write(os.path.join(self.work, "mirror", "sstate", "old"))
+        self.run_sync("pull", rc=2)
+        shutil.rmtree(os.path.join(self.work, "mirror"))
+        os.symlink(self.host, os.path.join(self.work, "mirror"))
+        self.run_sync("pull", rc=1)
+        self.assertEqual(self.calls("s3"), [])
+
+    def test_sync_error_fails(self):
+        self.control(sync_error=True)
+        self.run_sync("pull", rc=1, STUB_LEAK="arn:stub:role/read-role")
+
+
+class Hashserv(Base):
+    KEY = "hashserv/wrynose/db.sqlite.zst"
+
+    def db(self):
+        return self.env["CI_HASHSERV_DB"]
+
+    def make_db(self, path, value="saved", wal=False):
+        """A database; with wal=True the row is only in the -wal file."""
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        con = sqlite3.connect(path)
+        if wal:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("PRAGMA wal_autocheckpoint=0")
+        con.execute("CREATE TABLE t (v TEXT)")
+        con.execute("INSERT INTO t VALUES (?)", (value,))
+        con.commit()
+        if wal:
+            # Copy while open, so the files stay as a killed server leaves them.
+            for suffix in ("", "-wal"):
+                shutil.copy(path + suffix, path + ".c" + suffix)
+            con.close()
+            for suffix in ("", "-wal"):
+                os.replace(path + ".c" + suffix, path + suffix)
+        else:
+            con.close()
+
+    def rows(self, path):
+        con = sqlite3.connect(path)
+        try:
+            return con.execute("SELECT v FROM t").fetchall()
+        finally:
+            con.close()
+
+    def pack(self, data):
+        return subprocess.run(["zstd", "-q"], input=data, capture_output=True, check=True).stdout
+
+    def ready(self, restore="ok", drain="ok"):
+        os.makedirs(self.state(""), mode=0o700, exist_ok=True)
+        self.write(self.state("restore"), restore)
+        self.write(self.state("drain"), drain)
+
+    def test_save_then_restore_round_trip(self):
+        self.run_sync("hashserv-restore")  # nothing saved yet
+        self.make_db(self.db(), wal=True)
+        self.assertTrue(os.path.getsize(self.db() + "-wal") > 0)
+        self.push(lambda: None)
+        self.run_sync("hashserv-save", "1")
+        self.assertIn(self.KEY, self.s3())
+        shutil.rmtree(os.path.join(self.work, "build"))
+        self.run_sync("hashserv-restore", CACHE_WRITE="0")
+        self.assertEqual(self.rows(self.db()), [("saved",)])
+
+    def test_not_found_allows_a_save(self):
+        out = self.run_sync("hashserv-restore")
+        self.assertIn("no saved hash database", out)
+        self.assertEqual(self.read(self.state("restore")).strip(), "absent")
+
+    def test_corrupt_database(self):
+        good = self.path("good.db")
+        self.make_db(good)
+        with open(good, "rb") as f:
+            data = bytearray(f.read())
+        data[4096:4200] = b"\xff" * 104
+        for bad in (self.pack(bytes(data)), self.pack(b"not a database" * 100),
+                    b"not zstd", self.pack(b"")):
+            self.put(self.KEY, bad)
+            out = self.run_sync("hashserv-restore")
+            self.assertIn("damaged", out)
+            self.assertFalse(os.path.exists(self.db()))
+            self.assertEqual(self.read(self.state("restore")).strip(), "corrupt")
+
+    def test_access_or_network_error_blocks_the_save(self):
+        for error in ("AccessDenied", "network", "NoSuchBucket"):
+            self.control(get_error=error)
+            out = self.run_sync("hashserv-restore")
+            self.assertIn("will not save", out)
+            self.assertEqual(self.read(self.state("restore")).strip(), "error")
+            self.make_db(self.db())
+            self.write(self.state("drain"), "ok")
+            out = self.run_sync("hashserv-save", "0", rc=1)
+            self.assertIn("restore failed", out)
+            self.assertNotIn(self.KEY, self.s3())
+            os.unlink(self.db())
+
+    def test_oidc_failure_on_restore_blocks_the_save(self):
+        self.run_sync("hashserv-restore", ACTIONS_ID_TOKEN_REQUEST_TOKEN="wrong")
+        self.assertEqual(self.read(self.state("restore")).strip(), "error")
+
+    def test_save_conditions(self):
+        self.make_db(self.db())
+        self.ready()
+        self.run_sync("hashserv-save", "75")
+        self.run_sync("hashserv-save", "137")
+        self.run_sync("hashserv-save", "", rc=2)
+        self.ready(drain="failed")
+        self.run_sync("hashserv-save", "0", rc=1)
+        self.ready(restore="")
+        self.run_sync("hashserv-save", "0", rc=1)
+        self.ready()
+        self.write(os.path.join(self.stub, "containers"), "abc123\n")
+        self.run_sync("hashserv-save", "0", rc=1)
+        os.unlink(os.path.join(self.stub, "containers"))
+        self.write(self.db() + "-journal")
+        self.run_sync("hashserv-save", "0", rc=1)
+        os.unlink(self.db() + "-journal")
+        os.unlink(self.db())
+        self.run_sync("hashserv-save", "0")  # no database
+        self.write(self.db(), "garbage " * 1000)
+        self.run_sync("hashserv-save", "0", rc=1)
+        self.assertEqual(self.s3(), {})
+
+    def test_hostile_database_files(self):
+        secret_db = os.path.join(self.host, "secret.db")
+        self.make_db(secret_db, SECRET)
+        self.ready()
+        os.makedirs(os.path.dirname(self.db()))
+        for make in (os.symlink, os.link):
+            make(secret_db, self.db())
+            self.run_sync("hashserv-save", "0", rc=1)
+            os.unlink(self.db())
+        self.make_db(self.db())
+        os.symlink(secret_db, self.db() + "-wal")
+        self.run_sync("hashserv-save", "0", rc=1)
+        shutil.rmtree(os.path.join(self.work, "build"))
+        os.makedirs(os.path.join(self.work, "build"))
+        os.symlink(self.host, os.path.join(self.work, "build", "cache"))
+        self.make_db(os.path.join(self.host, "hashserv.db"), SECRET)
+        self.run_sync("hashserv-save", "0", rc=1)
+        self.assertEqual(self.s3(), {})
+
+
+class Logs(Base):
+    def test_collects_only_plain_files(self):
+        dest = self.path("artifacts")
+        self.write(os.path.join(self.work, "build", "ci-logs", "build.log"), "log text")
+        os.symlink(os.path.join(self.host, "secret"), os.path.join(self.work, "link.log"))
+        os.symlink(self.host, os.path.join(self.work, "linkdir"))
+        os.mkfifo(os.path.join(self.work, "pipe.log"))
+        os.link(os.path.join(self.host, "secret"), os.path.join(self.work, "hard.log"))
+        out = self.run_sync("collect-logs", dest, "build/ci-logs/build.log", "missing.log")
+        self.assertIn("no log at", out)
+        for bad in ("link.log", "linkdir/secret", "pipe.log", "hard.log", "../host/secret",
+                    os.path.join(self.host, "secret"), "a\n::error::x"):
+            self.run_sync("collect-logs", dest, bad, rc=1, CACHE_WRITE=None, YOCTO_RELEASE=None)
+        self.assertEqual(os.listdir(dest), ["build__ci-logs__build.log"])
+        self.run_sync("collect-logs", os.path.join(self.work, "out"), "missing.log", rc=2)
+
+    def test_size_cap(self):
+        helper = load_helper()
+        self.write(os.path.join(self.work, "big"), "x" * 100)
+        fd = os.open(self.work, os.O_RDONLY)
+        try:
+            with self.assertRaises(helper.Rejected):
+                helper.stage(fd, "big", self.path("copy"), 10)
+        finally:
+            os.close(fd)
+        self.assertFalse(os.path.exists(self.path("copy")))
+
+
+if __name__ == "__main__":
+    unittest.main()
