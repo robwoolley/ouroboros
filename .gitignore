@@ -46,8 +46,10 @@ CLAUDE.local.md
 build/
 /layers/
 cache/
-ci/kas/generated-*.yml
 *.lock.yml
+# The committed kas lock file: every layer's commit (D33).
+!ci/kas/*.lock.yml
+ci/kas/generated-*.yml
 .kas_shell_history
 bitbake-cookerdaemon.log
 
