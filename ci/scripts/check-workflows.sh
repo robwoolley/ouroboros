@@ -19,8 +19,10 @@
 #   e. no flow-style mapping that hides a `uses:` key, e.g. `- {uses: x@main}`
 #   f. self-hosted runner labels (ouroboros-spot, ouroboros-ondemand; D26): a
 #      file other than dry-run.yml and runner-check.yml (comments included) may
-#      not contain either label, and its runs-on: lines may not name any
-#      ouroboros- label. In DIR/runner-check.yml the label may appear only as
+#      not contain either label, and every runs-on: value in it must be a
+#      literal hosted label (ubuntu-*, ubuntu-latest, macos-*, windows-*: no
+#      expression, list or self-hosted). Line-based: a guard against
+#      accidents, not an access control (D26). In DIR/runner-check.yml the label may appear only as
 #      the whole value of runs-on:, and on: may hold workflow_dispatch and
 #      nothing else. In DIR/dry-run.yml runs-on: must be exactly
 #      `${{ inputs.runner || 'ubuntu-24.04' }}` (inputs is empty on push and
@@ -167,8 +169,12 @@ check_labels() {
     mode == "other" {
       if (has_label)
         err(FNR, "self-hosted runner label outside dry-run.yml and runner-check.yml (D26)")
-      else if (!comment && line ~ /^ *(- )?runs-on:/ && line ~ /ouroboros-/)
-        err(FNR, "runs-on: names an ouroboros- runner label outside dry-run.yml and runner-check.yml (D26)")
+      if (!comment && line ~ /^ *(- )?runs-on:/) {
+        v = line; sub(/^ *(- )?runs-on:[ ]*/, "", v); sub(/[ ]+#.*$/, "", v)
+        gsub(/^["\047]|["\047]$/, "", v)
+        if (v !~ /^(ubuntu-[0-9.]+|ubuntu-latest|macos-[a-z0-9.-]+|windows-[a-z0-9.-]+)$/)
+          err(FNR, "runs-on: must be a literal GitHub-hosted label (ubuntu-*, macos-*, windows-*); no expression, list, self-hosted or ouroboros- label outside dry-run.yml and runner-check.yml (D26)")
+      }
       next
     }
     comment || blank { next }
