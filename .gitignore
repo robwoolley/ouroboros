@@ -44,7 +44,7 @@ CLAUDE.local.md
 
 # ---- Build and kas output ---------------------------------------------------
 build/
-layers/
+/layers/
 cache/
 ci/kas/generated-*.yml
 *.lock.yml
