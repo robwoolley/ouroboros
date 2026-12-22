@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 SCRIPTS = os.path.dirname(os.path.realpath(__file__))
 SCRIPT = os.path.join(SCRIPTS, "cache-sync.sh")
@@ -30,7 +31,7 @@ SECRET_KEY = "stub-secret-access-key"
 SECRET = "host file that must never be uploaded"
 
 STUB_AWS = r'''#!/usr/bin/env python3
-import datetime, fcntl, json, os, shutil, sys
+import datetime, fcntl, json, os, shutil, sys, time
 
 root = os.environ["STUB_DIR"]
 args = sys.argv[1:]
@@ -78,6 +79,10 @@ elif args[:2] == ["s3", "cp"]:
         fail("ExpiredToken", "the provided token has expired")
     if control.get("fail_match") and control["fail_match"] in target:
         fail("AccessDenied")
+    if control.get("hang"):
+        with open(os.path.join(root, "hung-pid"), "w") as f:
+            f.write(str(os.getpid()))
+        time.sleep(control["hang"])
     hook = control.get("hook")
     if hook and once("hook"):
         for step in hook:
@@ -499,6 +504,96 @@ class Upload(Base):
         self.assertEqual(self.calls(), [])
 
 
+class Limits(Base):
+    def alive(self, pid):
+        try:
+            with open("/proc/%d/stat" % pid) as f:
+                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except FileNotFoundError:
+            return False
+
+    def test_drain_timeout_stops_an_upload_in_flight(self):
+        self.control(hang=300)
+        self.run_sync("push-start")
+        self.write(self.out("downloads", "slow"))
+        pid_file = os.path.join(self.stub, "hung-pid")
+        deadline = time.time() + 30
+        while time.time() < deadline and not (os.path.exists(pid_file) and self.read(pid_file)):
+            time.sleep(0.1)
+        hung = int(self.read(pid_file))
+        loop = int(self.read(self.state("loop.pid")))
+        started = time.time()
+        self.run_sync("drain", rc=1, CACHE_DRAIN_TIMEOUT="3")
+        self.assertLess(time.time() - started, 40)
+        time.sleep(0.5)
+        self.assertFalse(self.alive(hung))
+        self.assertFalse(self.alive(loop))
+        self.assertTrue(os.path.exists(self.out("downloads", "slow")))
+
+    def test_a_stuck_loop_is_killed(self):
+        self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
+        loop = int(self.read(self.state("loop.pid")))
+        os.kill(loop, signal.SIGSTOP)
+        helper = load_helper()
+        with mock.patch.dict(os.environ, dict(self.env, CACHE_DRAIN_TIMEOUT="1"), clear=True), \
+                mock.patch.object(helper, "DRAIN_GRACE", 1), \
+                mock.patch.object(sys, "stdout"), self.assertRaises(helper.Fatal):
+            helper.cmd_drain()
+        time.sleep(0.5)
+        self.assertFalse(self.alive(loop))
+
+    def test_directory_where_a_file_is_expected(self):
+        def fill():
+            os.makedirs(self.out("sstate", "x.siginfo"))
+            self.write(self.out("sstate", "x"))
+
+        out = self.push(fill, rc=1)
+        self.assertIn("not a regular file", out)
+        self.assertEqual(self.s3(), {})
+        os.makedirs(self.env["CI_HASHSERV_DB"])
+        self.write(self.state("restore"), "ok")
+        self.write(self.state("drain"), "ok")
+        out = self.run_sync("hashserv-save", "0", rc=1)
+        self.assertIn("not a regular file", out)
+
+    def test_no_room_to_stage(self):
+        helper = load_helper()
+        self.write(os.path.join(self.work, "obj"), "x" * 100)
+        fd = os.open(self.work, os.O_RDONLY)
+        full = shutil._ntuple_diskusage(1000, 1000, 0)
+        try:
+            with mock.patch.object(helper.shutil, "disk_usage", return_value=full), \
+                    self.assertRaises(OSError):
+                helper.stage(fd, "obj", self.path("copy"), 1000)
+        finally:
+            os.close(fd)
+        self.assertFalse(os.path.exists(self.path("copy")))
+
+    def test_rejections_are_listed_only_up_to_a_limit(self):
+        def fill():
+            for i in range(130):
+                self.write(self.out("downloads", "bad name %d" % i))
+
+        out = self.push(fill, rc=1)
+        self.assertIn("130 rejected", out)
+        self.assertEqual(out.count("name outside the allow-list"), 100)
+        self.assertIn("counted, not listed", out)
+        # The loop's own warnings are real annotations.
+        self.assertIn("\n::warning::cache-sync: rejected ", out)
+
+    def test_only_the_tail_of_the_log_is_shown(self):
+        helper = load_helper()
+        log = self.path("push.log")
+        self.write(log, "::warning::cache-sync: first\n" + "filler line\n" * 20000
+                   + "::error::x\n::warning::cache-sync: last\n")
+        with mock.patch.object(sys, "stdout") as out:
+            helper.show_log(log)
+        text = "".join(c.args[0] for c in out.write.call_args_list)
+        self.assertNotIn("first", text)
+        self.assertIn("\n::warning::cache-sync: last\n", text)
+        self.assertIn("  | ::error::x\n", text)
+
+
 class Pull(Base):
     def test_empty_bucket(self):
         out = self.run_sync("pull", CACHE_WRITE="0")
@@ -579,6 +674,110 @@ class Hashserv(Base):
         shutil.rmtree(os.path.join(self.work, "build"))
         self.run_sync("hashserv-restore", CACHE_WRITE="0")
         self.assertEqual(self.rows(self.db()), [("saved",)])
+
+    def stored_database(self, filler=0):
+        good = self.path("stored.db")
+        self.make_db(good, "good" + "x" * filler)
+        with open(good, "rb") as f:
+            packed = self.pack(f.read())
+        self.put(self.KEY, packed)
+        return packed
+
+    def restore_in_process(self, *patches):
+        """cmd_restore with parts of the helper replaced; then try to save."""
+        helper = load_helper()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(sys, "stdout"):
+            stops = [p(helper) for p in patches]
+            for patcher in stops:
+                patcher.start()
+            try:
+                self.assertEqual(helper.cmd_restore(), 0)
+            finally:
+                for patcher in stops:
+                    patcher.stop()
+
+    def assert_kept(self, packed):
+        self.assertEqual(self.read(self.state("restore")).strip(), "error")
+        self.assertFalse(os.path.exists(self.db()))
+        self.make_db(self.db(), "nearly empty")
+        self.write(self.state("drain"), "ok")
+        self.run_sync("hashserv-save", "0", rc=1)
+        self.assertEqual(self.s3()[self.KEY], packed)
+        os.unlink(self.db())
+
+    def test_oversize_database_is_not_overwritten(self):
+        packed = self.stored_database(100000)
+        self.restore_in_process(lambda h: mock.patch.object(h, "MAX_DB", 1000))
+        self.assert_kept(packed)
+
+    def test_expired_integrity_budget_is_not_overwritten(self):
+        packed = self.stored_database()
+        self.restore_in_process(lambda h: mock.patch.object(h, "INTEGRITY_BUDGET", -1),
+                                lambda h: mock.patch.object(h, "PROGRESS_STEPS", 1))
+        self.assert_kept(packed)
+
+    def test_disk_and_memory_errors_are_not_overwritten(self):
+        packed = self.stored_database()
+        for error in (sqlite3.OperationalError("disk I/O error"),
+                      sqlite3.OperationalError("database or disk is full"),
+                      sqlite3.DatabaseError("something new"), MemoryError()):
+            self.restore_in_process(
+                lambda h, e=error: mock.patch.object(h.sqlite3, "connect", side_effect=e))
+            self.assert_kept(packed)
+
+    def test_read_error_reported_as_a_finding_is_not_overwritten(self):
+        packed = self.stored_database()
+
+        def fake(h):
+            db = mock.MagicMock()
+            db.execute.return_value.fetchall.return_value = [
+                ("Page 3: unable to get the page. error code=10",)]
+            return mock.patch.object(h.sqlite3, "connect", return_value=db)
+
+        self.restore_in_process(fake)
+        self.assert_kept(packed)
+
+    def test_zstd_failures_are_not_overwritten(self):
+        packed = self.stored_database()
+        fake = self.path("bin", "zstd")
+        for body in ("kill -9 $$",
+                     "echo 'Decoding error (36) : Allocation error : not enough memory' >&2; exit 1",
+                     "echo 'zstd: error 70 : Write error : No space left on device' >&2; exit 1"):
+            self.write(fake, "#!/bin/sh\n" + body + "\n")
+            os.chmod(fake, 0o755)
+            self.restore_in_process()
+            os.unlink(fake)
+            self.assert_kept(packed)
+
+    def test_oversize_backup_is_not_uploaded(self):
+        packed = self.stored_database()
+        os.makedirs(os.path.dirname(self.db()))
+        # The file and its -wal are each under the cap; the two together are not.
+        con = sqlite3.connect(self.db())
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA wal_autocheckpoint=0")
+        con.execute("CREATE TABLE t (v BLOB)")
+        con.execute("INSERT INTO t VALUES (zeroblob(200000))")
+        con.commit()
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        con.execute("INSERT INTO t VALUES (zeroblob(200000))")
+        con.commit()
+        for suffix in ("", "-wal"):
+            shutil.copy(self.db() + suffix, self.path("held" + suffix))
+        con.close()
+        for suffix in ("", "-wal"):
+            shutil.copy(self.path("held" + suffix), self.db() + suffix)
+            self.assertLess(os.path.getsize(self.db() + suffix), 300000)
+        self.ready()
+        helper = load_helper()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(helper, "MAX_DB", 300000), \
+                mock.patch.object(sys, "stdout") as out:
+            self.assertEqual(helper.cmd_save("0"), 1)
+        self.assertIn("larger than the size cap",
+                      "".join(c.args[0] for c in out.write.call_args_list))
+        self.assertEqual(self.s3()[self.KEY], packed)
 
     def test_not_found_allows_a_save(self):
         out = self.run_sync("hashserv-restore")
