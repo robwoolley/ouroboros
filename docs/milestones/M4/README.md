@@ -1,40 +1,76 @@
 # M4: Cache plumbing
 
-Status: todo · Gate: a `zlib-native` build uploads its sstate and `.siginfo` to S3 when `CACHE_WRITE=1`, and makes no S3 writes otherwise
+Status: in_progress · Gate: a `zlib-native` build uploads its sstate and `.siginfo` to S3 when `CACHE_WRITE=1`, and makes no S3 writes otherwise
 
 ## Objective
 
-Builds read sstate and downloads from the Yocto CDN and then S3, and trusted
-builds write back after every task.
+Builds read sstate and downloads from the Yocto CDN and then from our S3
+bucket, and trusted builds write back as tasks finish. The container never
+holds AWS credentials.
 
 ## Method
 
-- `ci/kas/mirrors.yml`: `SSTATE_MIRRORS` with the Yocto CDN first, then
-  `s3://${CI_BUCKET}/sstate/PATH`; `SOURCE_MIRROR_URL` + `own-mirrors` for
-  downloads; `BB_SIGNATURE_HANDLER = "OEEquivHash"`, `BB_HASHSERVE = "auto"`
-  with Yocto's server upstream.
-- `ci/kas/cache-write.yml`: `mirror_updates`, `UPDATE_SSTATE_MIRROR`,
-  `UPDATE_DOWNLOADS_MIRROR`, `BB_GENERATE_MIRROR_TARBALLS = "1"`.
-- `ci/layers/meta-ros-ci/`: `mirror_updates.bbclass` and its `s3session`
-  helper ported from OE4T tegra-demo-distro with the licence header kept.
-  (meta-ros's `awsci.yml` uses the same class from tegra-demo-distro.)
-- Phase-1 hashserv: restore `hashserv/db.sqlite.zst` before the build, save
-  it after trusted builds, jobs serialized in a concurrency group.
-- boto3 in the image.
+The original plan had bitbake talk to S3 itself, with boto3 in the image. That
+needs credentials inside the container, which D19 rules out. D27 has the runner
+host move the data instead:
+
+```
+before the build   host: S3 sstate/, downloads/  ->  NVMe mirror directory
+during the build   bitbake reads: local, Yocto CDN, then file:// mirror
+                   bitbake writes: finished object -> outbox (CACHE_WRITE=1)
+                   host: outbox -> S3, in a loop
+after the build    host: last upload, then hashserv/db.sqlite.zst
+```
+
+- `ci/kas/mirrors.yml`: Yocto CDN first, then the `file://` mirror; own-mirrors
+  for downloads; hash equivalence with Yocto's server upstream (T4.1).
+- `ci/layers/meta-ros-ci/`: OE4T's `mirror_updates.bbclass` (MIT), reduced to
+  `file://` (T4.2).
+- `ci/kas/cache-write.yml`: turns the class on, trusted builds only (T4.3).
+- `ci/scripts/cache-sync.sh`: the host side, using the `aws` CLI and OIDC (T4.4).
+- `.github/workflows/build.yml` and `ci/scripts/build.sh` (T4.5).
+
+Two separate controls stop untrusted writes. The build adds `cache-write.yml`
+only when `CACHE_WRITE=1`, and the job assumes the write role only then. The
+write role's trust policy accepts only `build.yml` and `cache-seed.yml` on
+`main` (D20), so the second control holds even if the first is wrong.
+
+## Facts that shape the tasks
+
+- The CI roles' sessions last one hour and a seed may run eight. The upload loop
+  must renew its credentials through OIDC (T4.4).
+- The write role's `job_workflow_ref` pin has never been used in a real run.
+  M4 is its first test, and it can only happen from `main`.
+- A concurrency group keeps one running and one pending run and cancels older
+  pending ones (seen in T3.7). Serialized builds therefore skip some pushes to
+  `main`: the newest one runs, which is acceptable for a cache.
+- Copying the cache out to a GitHub-hosted runner costs internet egress and may
+  not fit its disk, so the S3 copy runs only on `ouroboros-spot`.
 
 ## Carried over from M3
 
 Jobs beyond a pool's cap are dropped, not queued: the scale-up Lambda rejects
 the message at the cap, the queue retries it 3 times with a 30 s visibility
 timeout, and then it goes to the dead-letter queue while the job stays queued
-with no runner. Before a build matrix wider than the pool exists (T4.5), decide
-between the module's job-retry setting and a longer visibility timeout with more
-receives. A build workflow must not assume excess jobs wait.
+with no runner. **For M4:** `build.yml` has one job, no matrix, and a concurrency
+group, so it cannot exceed the cap by itself. The retry setting is decided when a
+matrix or parallel pull-request builds are first planned (M5). A build workflow
+must not assume excess jobs wait.
 
-## Planned tasks
+## Tasks
 
-T4.1 mirrors fragment · T4.2 meta-ros-ci layer · T4.3 cache-write fragment ·
-T4.4 hashserv save/restore · T4.5 build workflow skeleton · T4.6 verify
+| Task | Owner | Status | Doc |
+| --- | --- | --- | --- |
+| T4.1 Mirrors fragment | container-build | drafted | [T4.1](T4.1-mirrors-fragment.md) |
+| T4.2 meta-ros-ci layer | container-build | drafted | [T4.2](T4.2-meta-ros-ci-layer.md) |
+| T4.3 Cache-write fragment | container-build | drafted | [T4.3](T4.3-cache-write-fragment.md) |
+| T4.4 Host cache sync and hashserv save/restore | workflows | drafted | [T4.4](T4.4-host-cache-sync.md) |
+| T4.5 Build workflow skeleton | workflows | drafted | [T4.5](T4.5-build-workflow.md) |
+| T4.6 Verify M4 | verifier | todo | [T4.6](T4.6-verify.md) |
+
+Order: T4.1 and T4.2 in parallel; T4.3 after T4.2; T4.4 can start with them;
+T4.5 needs all four; T4.6 last. T4.1 to T4.4 cost nothing. Money starts with the
+`build.yml` dispatches on `ouroboros-spot`, each of which needs Rob's OK.
 
 ## Implementation
 

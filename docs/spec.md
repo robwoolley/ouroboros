@@ -37,8 +37,8 @@ and the specialists are Claude Code subagents (section 4).
 - A GitHub-hosted runner for the M1 dry run; self-hosted ephemeral runners on
   EC2 Spot via github-aws-runners/terraform-aws-github-runner from M3.
 - Builds inside a pinned CROPS poky container image.
-- sstate and downloads mirrored to a private S3 bucket with OE4T's
-  mirror_updates.bbclass.
+- sstate and downloads mirrored to a private S3 bucket, using OE4T's
+  mirror_updates.bbclass and a host-side upload (D27).
 - Yocto public sstate mirror and hash-equivalence server as the first remote
   cache.
 - Spot interruption handling, weekly cache seeding, sstate pruning.
@@ -65,7 +65,7 @@ and the specialists are Claude Code subagents (section 4).
 | Runner orchestration | GitHub-hosted for M1; github-aws-runners/terraform-aws-github-runner, ephemeral, Spot from M3 |
 | Build environment | CROPS poky container, pinned by digest |
 | Build configuration | meta-ros `build` branch kas files, included by commit |
-| Cache upload | mirror_updates.bbclass (per-task upload to S3) |
+| Cache upload | mirror_updates.bbclass copies each finished object to a local outbox; the host uploads it to S3 during the build (D27) |
 | Remote caches | Yocto public mirror first, then private S3 |
 | Build disk | Instance-store NVMe for TMPDIR, `rm_work` on |
 | Downloads | DL_DIR mirrored to S3, `BB_GENERATE_MIRROR_TARBALLS = "1"` |
@@ -91,17 +91,19 @@ flowchart LR
     crops[CROPS container<br/>kas + bitbake via bb-spot.sh]
   end
   crops -->|1. sstate + downloads| cdn[Yocto sstate CDN<br/>+ hashserv.yoctoproject.org]
-  crops -->|2. read; main and seed jobs write| s3[(Private S3 bucket<br/>sstate/ downloads/ manifests/ logs/)]
+  host[Host: cache-sync.sh<br/>OIDC credentials] -->|2. copy in before the build;<br/>main and seed jobs upload during it| s3[(Private S3 bucket<br/>sstate/ downloads/ manifests/ logs/)]
+  crops ---|local mirror and outbox, no credentials| host
   crops -->|image pull| ghcr[GHCR: crops-ci image]
   s3 ---|gateway endpoint, no NAT| runner
 ```
 
 Read order on every build: local NVMe, then the Yocto CDN, then the private
-S3 bucket. In phase 1, hashes come from a per-job hashserv
+S3 bucket's contents, which the runner host copies to local disk before the
+build (D27). In phase 1, hashes come from a per-job hashserv
 (`BB_HASHSERVE = "auto"`) whose SQLite database is restored from and saved to
 S3, with Yocto's server as upstream; an always-on server comes later (A5).
-Only trusted jobs write: pushes to main and the seed job upload sstate and
-downloads after each task, plus a manifest at the end. Same-repository PR
+Only trusted jobs write: in pushes to main and the seed job, the host uploads
+sstate and downloads as tasks finish, plus a manifest at the end. Same-repository PR
 builds read the cache and do not write it (D20). Fork PRs get no AWS
 credentials at all, because GitHub issues them no OIDC token (D21).
 
@@ -123,7 +125,7 @@ consumes it.
   build of crops/yocto-dockerfiles; see section 8.
 - **Derived image:** `ci/container/Dockerfile`. M1 adds kas, zstd and
   python3-websockets and refreshes the Ubuntu packages; awscli v2 arrives in
-  M2 and boto3 in M4. The image goes to GHCR
+  M2. boto3 is not needed (D27). The image goes to GHCR
   (`ghcr.io/robwoolley/ouroboros/crops-ci`), tagged with the git SHA, and is
   always used by digest; it is not mirrored to ECR (D7).
 - **User mapping:** start with `--workdir=<workdir>`. The container takes
@@ -166,7 +168,8 @@ ouroboros/
   ci/kas/lyrical-wrynose-qemux86-64.yml  includes the meta-ros build branch config
   ci/kas/mirrors.yml                   Yocto mirror + S3 + hashserv   (M4)
   ci/kas/cache-write.yml               adds mirror_updates, trusted only (M4)
-  ci/layers/meta-ros-ci/               mirror_updates.bbclass + s3session (M4)
+  ci/layers/meta-ros-ci/               mirror_updates.bbclass, file:// only (M4)
+  ci/scripts/cache-sync.sh             host-side S3 copy in and upload (M4)
   ci/scripts/crops-run.sh  dry-run.sh  bb-spot.sh  spot-watch.sh
   ci/scripts/write-manifest.sh  sstate-prune.py                     (M7)
   infra/terraform/bootstrap/           budget, anomaly alerts, state bucket (M0)
@@ -212,8 +215,8 @@ repository.
 
 | Prefix | Written by | Read by |
 | --- | --- | --- |
-| `sstate/` | main and seed jobs via mirror_updates | all jobs |
-| `downloads/` | main and seed jobs via mirror_updates | all jobs |
+| `sstate/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
+| `downloads/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
 | `manifests/<release>/<distro>/<branch>/<run-id>.txt.zst` | every successful main or seed job | pruner |
 | `logs/<run-id>/` | every job | people, pruner report |
 | `hashserv/db.sqlite.zst` | main and seed jobs (phase 1) | all jobs |
@@ -480,11 +483,11 @@ Details and setup steps are in [monitoring.md](monitoring.md).
   task documents (5.2) and the monitoring section (9).
 - Runner labels, roles and prefixes renamed from `metaros-` to `ouroboros-`.
 - The build image goes to GHCR, public, by digest (D7, D18); ECR is not used.
-- Container additions are staged: kas and zstd in M1, awscli in M2, boto3
-  in M4.
+- Container additions are staged: kas and zstd in M1, awscli in M2.
 - Cache writes are limited to `main` and the seed job (D20), and fork PRs get no
   AWS credentials (D21); the roles and test T03 were reworded to match.
 - The bucket name and role ARNs are repository secrets, not variables (D22): GitHub prints variable values unmasked in public logs.
 - OIDC trust policies match the immutable `sub` form with the repository and owner IDs (D23), found when the T2.4 smoke job was first refused.
 - Containers use the bridge network and the runners' IMDS hop limit is 1; `spot-watch.sh` runs on the host (D24). Runner pools start at 16 vCPU (D25).
 - Runner trust model and hard instance lifetime: D26.
+- The runner host moves the S3 cache in both directions; the container gets no credentials and no boto3 (D27, applying D19 to M4).

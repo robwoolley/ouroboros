@@ -1,6 +1,6 @@
 {
   "updated": "2026-12-21",
-  "current_milestone": "M3",
+  "current_milestone": "M4",
   "milestones": [
     {"id": "M0", "title": "Workspace and guardrails", "status": "done",
      "tasks": [
@@ -38,7 +38,15 @@
        {"id": "T3.6", "title": "Dashboard and alarms", "status": "done"},
        {"id": "T3.7", "title": "Verify M3", "status": "done"}
      ]},
-    {"id": "M4", "title": "Cache plumbing", "status": "todo", "tasks": []},
+    {"id": "M4", "title": "Cache plumbing", "status": "in_progress",
+     "tasks": [
+       {"id": "T4.1", "title": "Mirrors fragment", "status": "drafted"},
+       {"id": "T4.2", "title": "meta-ros-ci layer", "status": "drafted"},
+       {"id": "T4.3", "title": "Cache-write fragment", "status": "drafted"},
+       {"id": "T4.4", "title": "Host cache sync and hashserv save/restore", "status": "drafted"},
+       {"id": "T4.5", "title": "Build workflow skeleton", "status": "drafted"},
+       {"id": "T4.6", "title": "Verify M4", "status": "todo"}
+     ]},
     {"id": "M5", "title": "ros-image-core cold seed and warm rebuild", "status": "todo", "tasks": []},
     {"id": "M6", "title": "Spot resilience", "status": "todo", "tasks": []},
     {"id": "M7", "title": "Cache ops", "status": "todo", "tasks": []},
