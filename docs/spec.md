@@ -90,7 +90,7 @@ flowchart LR
   subgraph runner[Ephemeral Spot runner, NVMe]
     crops[CROPS container<br/>kas + bitbake via bb-spot.sh]
   end
-  crops -->|1. sstate + downloads| cdn[Yocto sstate CDN<br/>+ hashserv.yoctoproject.org]
+  crops -->|1. sstate| cdn[Yocto sstate CDN<br/>+ hashserv.yoctoproject.org]
   host[Host: cache-sync.sh<br/>OIDC credentials] -->|2. copy in before the build;<br/>main and seed jobs upload during it| s3[(Private S3 bucket<br/>sstate/ downloads/ manifests/ logs/)]
   crops ---|local mirror and outbox, no credentials| host
   crops -->|image pull| ghcr[GHCR: crops-ci image]
@@ -102,7 +102,8 @@ S3 bucket's contents, which the runner host copies to local disk before the
 build (D27). For downloads our copy is tried before the upstream site. In phase 1, hashes come from a per-job hashserv
 (`BB_HASHSERVE = "auto"`) whose SQLite database is restored from and saved to
 S3, with Yocto's server as upstream; an always-on server comes later (A5).
-Only trusted jobs write: in pushes to main and the seed job, the host uploads
+Only trusted jobs write: in pushes to main, the seed job and a manual run on
+main that asks for it, the host uploads
 sstate and downloads as tasks finish, plus a manifest at the end. Same-repository PR
 builds read the cache and do not write it (D20). Fork PRs get no AWS
 credentials at all, because GitHub issues them no OIDC token (D21).
@@ -205,6 +206,7 @@ ouroboros/
 | `CI_REGION` | repo variable (M2) | the M0 region | AWS region |
 | `AWS_ROLE_READ` / `AWS_ROLE_WRITE` | repo secrets (M2, D22) | from Terraform output | role ARNs (they embed the account ID); never written into git; secrets so logs mask them |
 | `CACHE_WRITE` | workflow | `1` on pushes to main, the seed job, and a manual `build.yml` run on main that asks for it; `0` on every pull request | adds `cache-write.yml` and allows the host upload |
+| `USE_CDN` | workflow (M4) | `1`, or `0` for the gate test | adds `mirror-cdn.yml` |
 | `CI_MIRROR_DIR` | workflow (M4) | under `WORKDIR` | local copy of the S3 cache, read by bitbake |
 | `CI_OUTBOX_DIR` | workflow (M4) | under `WORKDIR` | finished objects waiting for the host upload |
 | `HASHSERV_URL` | repo variable | `auto` in phase 1 | hash-equivalence server |
