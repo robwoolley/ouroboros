@@ -49,8 +49,12 @@ on:
 permissions:
   contents: read
 
+# The group is per run on purpose: the T3.7 cap test needs several dispatches
+# running at once, and a per-ref group let GitHub cancel the extra pending
+# runs. Cost stays bounded by the pool caps and the launches-per-day and
+# over-cap alarms (D26).
 concurrency:
-  group: runner-check-${{ github.ref }}
+  group: runner-check-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
