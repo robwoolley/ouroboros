@@ -175,3 +175,38 @@ variable "create_spot_service_linked_role" {
   type        = bool
   default     = false
 }
+
+# ---- Monitoring (T3.6)
+
+variable "alarm_email" {
+  description = "E-mail address that receives the alarm notifications. Real value in runners.auto.tfvars (git-ignored). AWS sends a confirmation e-mail that must be accepted."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alarm_email))
+    error_message = "alarm_email must look like an e-mail address."
+  }
+}
+
+variable "queue_age_alarm_seconds" {
+  description = "Alarm when the oldest message in a pool's build queue is older than this for three minutes. The scale-up Lambda normally reads a message within seconds."
+  type        = number
+  default     = 300
+
+  validation {
+    condition     = var.queue_age_alarm_seconds >= 60 && var.queue_age_alarm_seconds <= 3600
+    error_message = "queue_age_alarm_seconds must be between 60 and 3600 (queue retention is one hour)."
+  }
+}
+
+variable "daily_launches_alarm" {
+  description = "Alarm when more instances than this enter the running state in 24 hours (D26). Expected is about 3 a day, the high case about 6, a busy day with retries about 12; see docs/monitoring.md."
+  type        = number
+  default     = 40
+
+  validation {
+    condition     = var.daily_launches_alarm >= 10 && var.daily_launches_alarm <= 200
+    error_message = "daily_launches_alarm must be between 10 and 200."
+  }
+}

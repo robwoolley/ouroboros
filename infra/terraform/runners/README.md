@@ -72,6 +72,7 @@ API) plus the boundary policy. No instance exists until a job is queued.
 | `boundary.tf` | workspace guard and the permissions boundary |
 | `lambdas.tf` | zip paths and digest guard |
 | `spot-role.tf` | optional Spot service-linked role |
+| `monitoring.tf` | SNS topic and e-mail subscription, 11 alarms, the dashboard (T3.6) |
 | `outputs.tf` | webhook URL |
 
 ## Run (sandbox)
@@ -81,7 +82,7 @@ Everything needs `AWS_PROFILE=ouroboros` and the real values in git-ignored file
 ```sh
 cd infra/terraform/runners
 cp terraform.tfvars.example terraform.tfvars          # vpc_id, subnet_ids from ../storage outputs
-cp runners.auto.tfvars.example runners.auto.tfvars    # App id, webhook secret, key path
+cp runners.auto.tfvars.example runners.auto.tfvars    # App id, webhook secret, key path, alarm e-mail
 scripts/fetch-lambdas.sh                              # download and verify the two zips
 export AWS_PROFILE=ouroboros
 tofu init -backend-config=../backend.hcl
