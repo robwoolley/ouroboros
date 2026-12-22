@@ -9,12 +9,16 @@
 # entrypoint needs to create a user matching the workdir's owner.
 #
 # M1 added only what the dry run needs. M2/T2.3 adds the AWS CLI v2 for the
-# scripts that run with the instance role. boto3 arrives in M4.
+# scripts that run with the instance role. There is no boto3: the runner host
+# moves the S3 cache (D27). M4 takes websockets from pip.
 
 ARG CROPS_BASE=crops/poky:ubuntu-22.04@sha256:b9c23dda35b1711411e58e7806010c8d83a179ae990e130bebc147545b78006e
 FROM ${CROPS_BASE}
 
 ARG KAS_VERSION=5.5
+# bitbake needs websockets 10.0 or later on Python 3.10 to reach a ws:// or
+# wss:// hash-equivalence server; Ubuntu 22.04 packages only 9.1.
+ARG WEBSOCKETS_VERSION=10.4
 # Do not override AWSCLI_VERSION or AWSCLI_KEY_FPR with --build-arg except in a
 # reviewed PR that also updates aws-cli-team.asc.
 ARG AWSCLI_VERSION=2.44.5
@@ -27,15 +31,17 @@ USER root
 
 # Refresh the base packages: the Docker Hub tag is over a year old, so this
 # picks up Ubuntu security fixes (the image is rebuilt weekly for the same
-# reason). zstd is used for logs and manifests; python3-websockets lets
-# bitbake talk to a hash-equivalence server over ws:// or wss://.
+# reason). zstd is used for logs and manifests.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates python3-pip python3-websockets zstd \
+        ca-certificates python3-pip zstd \
  && rm -rf /var/lib/apt/lists/*
 
-RUN pip3 install --no-cache-dir "kas==${KAS_VERSION}"
+# websockets lets bitbake talk to Yocto's hash-equivalence server over wss://.
+# The last line fails the build if python3 would import another version.
+RUN pip3 install --no-cache-dir "kas==${KAS_VERSION}" "websockets==${WEBSOCKETS_VERSION}" \
+ && python3 -c 'import sys, websockets; sys.exit(websockets.__version__ != sys.argv[1])' "${WEBSOCKETS_VERSION}"
 
 # AWS CLI v2 from the official x86-64 zip, exact version in the URL, with its
 # detached GPG signature checked against a pinned key fingerprint.
