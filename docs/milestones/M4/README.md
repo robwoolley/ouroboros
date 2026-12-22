@@ -15,12 +15,12 @@ needs credentials inside the container, which D19 rules out. D27 has the runner
 host move the data instead:
 
 ```
-before the build   host: S3 sstate/, downloads/  ->  NVMe mirror directory
+before the build   host: S3 sstate/<release>/, downloads/  ->  NVMe mirror directory
 during the build   sstate reads: local, Yocto CDN, then file:// mirror
                    download reads: local, file:// mirror, then upstream
                    bitbake writes: finished object -> outbox (CACHE_WRITE=1)
                    host: outbox -> S3, in a loop
-after the build    host: last upload, then hashserv/db.sqlite.zst
+after the build    host: last upload, then hashserv/<release>/db.sqlite.zst
 ```
 
 - `ci/kas/mirrors.yml` and `mirror-cdn.yml`: for sstate, the Yocto CDN and then the
@@ -39,6 +39,9 @@ first control is wrong. On `main` both depend on `CACHE_WRITE`, so
 `cache-sync.sh` also refuses to upload unless it is `1`.
 
 ## Facts that shape the tasks
+
+- The cache is split by Yocto release (D28): M4 uses only `wrynose`, but the key
+  layout is in place for more combinations.
 
 - The CI roles' sessions last one hour and a seed may run eight. The upload loop
   must renew its credentials through OIDC (T4.4).

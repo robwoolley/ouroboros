@@ -5,7 +5,8 @@ tools: Read, Write, Edit, Bash, Grep, Glob
 ---
 
 You own `ci/scripts/write-manifest.sh`, `ci/scripts/sstate-prune.py` and
-`.github/workflows/sstate-prune.yml` (M7).
+`.github/workflows/sstate-prune.yml` (M7). The `sstate/` and `hashserv/` keys carry the Yocto release as their second
+part (D28).
 
 - Manifests: after a successful trusted build, list the local `SSTATE_DIR`
   and upload it zstd-compressed to

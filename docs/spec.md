@@ -220,12 +220,16 @@ repository.
 
 | Prefix | Written by | Read by |
 | --- | --- | --- |
-| `sstate/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
+| `sstate/<release>/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
 | `downloads/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
 | `manifests/<release>/<distro>/<branch>/<run-id>.txt.zst` | every successful main or seed job | pruner |
 | `logs/<run-id>/` | every job | people, pruner report |
-| `hashserv/db.sqlite.zst` | main and seed jobs (phase 1) | all jobs |
-| `hashserv/backup/<date>.sqlite.zst` | hashserv host, daily (later) | restore only |
+| `hashserv/<release>/db.sqlite.zst` | main and seed jobs (phase 1) | all jobs |
+| `hashserv/<release>/backup/<date>.sqlite.zst` | hashserv host, daily (later) | restore only |
+
+`<release>` is the Yocto release, such as `wrynose` (`YOCTO_RELEASE`). ROS
+distros on one release share its sstate and database; `downloads/` is shared by
+all (D28).
 
 Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
 `ouroboros-cache-<suffix>`), so a sandbox prune can never touch prod.
