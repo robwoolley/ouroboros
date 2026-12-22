@@ -10,7 +10,7 @@ of the [spec](../spec.md). Live status is in [status.json](../status.json).
 | [M1](M1/README.md) | CI skeleton and dry run (GitHub-hosted) | T01; `bitbake --dry-run ros-image-core` exits 0 | done |
 | [M2](M2/README.md) | AWS foundations | dry-run job assumes the read role via OIDC; T03 (S3) | done |
 | [M3](M3/README.md) | Self-hosted Spot runners | T02; dry run on `ouroboros-spot` | done |
-| [M4](M4/README.md) | Cache plumbing | `zlib-native` uploads only when trusted | in progress |
+| [M4](M4/README.md) | Cache plumbing | `zlib-native` uploads only when trusted | done |
 | [M5](M5/README.md) | ros-image-core cold seed and warm rebuild | T04, T05, T06, T08 | todo |
 | [M6](M6/README.md) | Spot resilience | T07 | todo |
 | [M7](M7/README.md) | Cache ops | T09, T10 | todo |

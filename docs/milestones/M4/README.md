@@ -1,6 +1,6 @@
 # M4: Cache plumbing
 
-Status: in_progress · Gate: a `zlib-native` build uploads its sstate and `.siginfo` to S3 when `CACHE_WRITE=1`, and makes no S3 writes otherwise
+Status: done · Gate: a `zlib-native` build uploads its sstate and `.siginfo` to S3 when `CACHE_WRITE=1`, and makes no S3 writes otherwise
 
 ## Objective
 
@@ -83,9 +83,9 @@ must not assume excess jobs wait.
 | T4.1 Mirrors fragment | container-build | done | [T4.1](T4.1-mirrors-fragment.md) |
 | T4.2 meta-ros-ci layer | container-build | done | [T4.2](T4.2-meta-ros-ci-layer.md) |
 | T4.3 Cache-write fragment | container-build | done | [T4.3](T4.3-cache-write-fragment.md) |
-| T4.4 Host cache sync and hashserv save/restore | workflows | in progress | [T4.4](T4.4-host-cache-sync.md) |
-| T4.5 Build workflow skeleton | workflows | in progress | [T4.5](T4.5-build-workflow.md) |
-| T4.6 Verify M4 | verifier | todo | [T4.6](T4.6-verify.md) |
+| T4.4 Host cache sync and hashserv save/restore | workflows | done | [T4.4](T4.4-host-cache-sync.md) |
+| T4.5 Build workflow skeleton | workflows | done | [T4.5](T4.5-build-workflow.md) |
+| T4.6 Verify M4 | verifier | done | [T4.6](T4.6-verify.md) |
 
 Order: T4.1 and T4.2 in parallel; T4.3 after T4.2; T4.4 can start with them;
 T4.5 needs all four; T4.6 last. T4.1 to T4.4 cost nothing. Money starts with the
@@ -94,3 +94,40 @@ T4.5 needs all four; T4.6 last. T4.1 to T4.4 cost nothing. Money starts with the
 ## Implementation
 
 Not started.
+
+## Gate result
+
+**PASS**, 2026-12-22, at commit `94d8b0b` (sandbox). Runs are under
+`https://github.com/robwoolley/ouroboros/actions/runs/<id>`.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Writes off make no S3 change | pass | 51149594529: bucket empty before and after |
+| Writes on upload sstate, `.siginfo`, sources, hash database | pass | 51151185577: 18 files and the database; the saved database passed an integrity check |
+| Read back from our cache | pass | 51156164390, CDN off: 8 of 8 sstate objects; bucket unchanged |
+| Yocto CDN | pass | 51135243526: 8 of 8 from the CDN |
+| Credential renewal and upload during the build | pass | 51159130364 (`glibc`, 900 s sessions): 52 objects written after the first session expired, before the build ended |
+| Target package archives uploaded | pass | 51159130364: `glibc` package, packagedata, package_qa and package_write_rpm |
+| No credentials in the container | pass, with limits | Printed environment and a local `crops-run.sh` test with dummy values; token file checked by reading the code |
+| Signatures with and without `cache-write.yml` | pass | `zlib-native`: 26 of 26 identical |
+| Isolation (T03) | pass, one known exception | The OIDC smoke test (51151261875) refused the write and every role check passed; `check-iam-trust.sh` exits 1 because the account has the operator IAM user (open since M2) |
+| Nothing left running | pass | No instances or volumes |
+
+The `verifier` ran
+51149594529, 51151185577, 51156164390 and the smoke test; the orchestrator ran
+51135243526 (which the verifier checked) and 51159130364 (checked by the
+orchestrator only).
+
+**Timings:** queue to job start 1 to 2 minutes. `zlib-native` jobs about 3
+minutes; `glibc` 21 minutes (8 of 340 sstate objects from mirrors, 740 files and
+1.2 GB uploaded). Cost is estimated at well under $1 and not yet checked in
+billing.
+
+### Open after M4
+
+- Public job logs show each runner's EC2 instance ID, because the runner is
+  named after it (M3 setup). Not yet decided.
+- Trusting the Yocto CDN and hash-equivalence server in cache-writing builds is
+  not yet recorded as a decision; needed before M5.
+- Reading sources from our `downloads/` mirror has not been exercised.
+- `ros-image-core` signature setup has not been timed on a runner.
