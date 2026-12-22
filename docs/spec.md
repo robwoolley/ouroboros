@@ -171,6 +171,8 @@ ouroboros/
   ci/kas/cache-write.yml               adds mirror_updates, trusted only (M4)
   ci/layers/meta-ros-ci/               mirror_updates.bbclass, file:// only (M4)
   ci/scripts/cache-sync.sh             host-side S3 copy in and upload (M4)
+  ci/scripts/cache-sync.py             its file and database helper (M4)
+  ci/scripts/check-cache-sync.py       their offline tests (M4)
   ci/scripts/build.sh                  the build, inside the container (M4)
   ci/scripts/crops-run.sh  dry-run.sh  bb-spot.sh  spot-watch.sh
   ci/scripts/write-manifest.sh  sstate-prune.py                     (M7)
@@ -209,6 +211,8 @@ ouroboros/
 | `USE_CDN` | workflow (M4) | `1`, or `0` for the gate test | adds `mirror-cdn.yml` |
 | `CI_MIRROR_DIR` | workflow (M4) | under `WORKDIR` | local copy of the S3 cache, read by bitbake |
 | `CI_OUTBOX_DIR` | workflow (M4) | under `WORKDIR` | finished objects waiting for the host upload |
+| `CI_HASHSERV_DB` | workflow (M4) | under `WORKDIR` | path of the `hashserv.db` that `cache-sync.sh` restores and saves |
+| `CACHE_SESSION_SECONDS`, `CACHE_PUSH_INTERVAL`, `CACHE_DRAIN_TIMEOUT`, `CACHE_PARALLEL` | workflow (M4, optional) | | tune `cache-sync.sh`; defaults in the T4.4 task file |
 | `HASHSERV_URL` | repo variable | `auto` in phase 1 | hash-equivalence server |
 | `SPOT_FORCE_AFTER` | workflow | `90` | seconds before a forced stop |
 
