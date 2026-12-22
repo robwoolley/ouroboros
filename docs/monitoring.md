@@ -78,8 +78,71 @@ bucket are not proposed (they bill per event).
 | GitHub job summary | For every run: image digest, layer commits, task counts; from M5 also bitbake's sstate summary (wanted, local, mirror, missed, hit %) and duration | M1 (dry run), M5 |
 | Artifacts and `logs/<run-id>/` | Cooker logs, resolved kas config, `local.conf`; buildstats from M5 (S3 `logs/` keeps 30 days) | M1 (artifacts), M5 (S3) |
 | CloudWatch dashboard `ouroboros` | Runner launches and terminations, Spot interruption notices (EventBridge), job duration, sstate hit rate and misses (custom metrics the build job puts with `put-metric-data`), bucket size and object count by prefix (S3 storage metrics, daily), Lambda errors from the runner module | M3 (runners), M5 (build metrics) |
-| CloudWatch alarms | Scale-up Lambda errors; a runner instance alive more than 9 hours (stuck job); bucket over a size threshold | M3, M5 |
+| CloudWatch alarms | Runner stack (M3, T3.6): see the next section. Bucket over a size threshold: M5 | M3, M5 |
 | buildstats | `pybootchartgui` or `buildstats-diff` on two runs' buildstats to see where time went; Rob's `bbdash` may be able to read them | M5 |
+
+### Runner dashboard and alarms (T3.6)
+
+Built in `infra/terraform/runners/monitoring.tf`, per workspace (prefix
+`ouroboros-sandbox-` or `ouroboros-`). Notifications go to the SNS topic
+`<prefix>runner-alarms`, which e-mails the address in the git-ignored
+`runners.auto.tfvars`; both ALARM and OK are sent. Missing data counts as not
+breaching on every alarm, because the metrics exist only while something
+happens (idle Lambda, idle queue, no instance running).
+
+| Alarm (`<prefix>...`) | Metric | Fires when | Why that number |
+| --- | --- | --- | --- |
+| `spot-scale-up-errors`, `ondemand-scale-up-errors` | `AWS/Lambda` `Errors`, scale-up function | 1 or more in 5 minutes | Any error means a queued job may get no instance |
+| `spot-queue-age`, `ondemand-queue-age` | `AWS/SQS` `ApproximateAgeOfOldestMessage`, build queue | above 300 s for 3 minutes (`queue_age_alarm_seconds`) | Messages are read within seconds (5 s delay); the visibility timeout is 30 s, so 300 s means many failed receives |
+| `spot-dead-letter-queue`, `ondemand-dead-letter-queue` | `AWS/SQS` `ApproximateNumberOfMessagesVisible`, DLQ | above 0 | A job request failed 3 receives |
+| `spot-over-cap`, `ondemand-over-cap` | `AWS/Usage` `ResourceCount` (vCPU, class `Standard/Spot` or `Standard/OnDemand`) | above 32 vCPUs (2 instances) or 16 (1) in 15 minutes | Caps (D25) at 16 vCPUs each |
+| `spot-running-too-long`, `ondemand-running-too-long` | same, `Minimum` per hour | 10 consecutive hours with a running instance | The AMI watchdog ends instances at 9 hours (540 minutes) |
+| `launches-per-day` | `AWS/Events` `TriggeredRules` of an EC2 "running" rule | more than 40 instance starts in a day (`daily_launches_alarm`) | See below |
+
+Eleven alarms: the first ten are free, the eleventh is $0.10 a month; the
+dashboard is within the free three; SNS e-mail, the two EventBridge rules and
+the metrics are free. Total about **$0.10 a month per workspace** (the free
+ten are shared across the account, so with sandbox and prod both applied it is
+about $1.20).
+
+The dashboard `<prefix>runners` shows running instances per pool against the
+caps, launches and Spot interruption warnings per hour, queue depth, queue
+age against its alarm, dead-letter queue depth, Lambda errors and duration
+(scale-up and scale-down per pool, webhook), and scale-up concurrency and
+throttles against the reserved concurrency.
+
+What EC2 and the module do not provide, and what was done instead:
+
+- **No per-instance age and no per-tag count.** CloudWatch has no running-hours
+  or instance-age metric, and the module's own metrics (GitHub rate limit, job
+  retry, Spot warning) are custom metrics that are off by default and do not
+  count instances. The vCPU usage metric (`AWS/Usage`) is account-wide per
+  purchase option; the two pools differ in that option, so it separates them,
+  and a Packer build counts as on-demand. Observed on the first Spot runs: it is
+  published only while an instance runs, no zeros, and only about every 30
+  minutes, so a short job can leave no point. The over-cap and running-too-long
+  alarms therefore catch sustained states, not brief ones.
+- **No running-hours total.** The D26 "running-hours" bound is approximated by
+  the launch count per day and the ten-hour check. Cheapest honest ways to get
+  the real figure, not built because they are custom code or another account-wide
+  resource: (a) an AWS Budgets usage budget for EC2 running hours, daily, with
+  e-mail (no code; billing data lags up to a day); (b) a small scheduled Lambda
+  that calls `ec2:DescribeInstances` and publishes running count and oldest
+  age per pool (about four custom metrics at $0.30 each; its role needs
+  `DescribeInstances` on `*`, which cannot be scoped, so it needs Rob's OK).
+- **Daily threshold.** 40 launches a day. Builds a month are about 94 in the
+  expected case (30 main pushes, 60 PRs, 4 seeds, about 3 a day) and about 184
+  in the high case (about 6 a day), so with Spot-interruption retries a busy day
+  is perhaps 12. 40 is over 3 times a busy day and about 13 times the expected
+  average, so it does not fire in normal use. In money: the expected $72 a month
+  is $2.40 a day, and one runner left up all day is $9.60 (Spot) or $19.40
+  (on-demand), against a budget share of $3.33 a day; a flood of 40 launches
+  that each run an hour is $16 (Spot). The launch count catches churn (retry
+  loops, a flood of short jobs); long-lived instances are caught by the ten-hour
+  alarm. Together they are an early signal ahead of the budget's 50% alert, not
+  a hard bound on a malicious workflow.
+- **Job wait time** is not available: the queue message is deleted once
+  scale-up handles it, while the runner is still booting.
 
 Up to three CloudWatch dashboards and ten alarms are free; custom metrics
 cost about $0.30 each a month, so the build job publishes only a handful

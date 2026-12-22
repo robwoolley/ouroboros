@@ -3,3 +3,6 @@ github_app_id             = "0000000"
 github_app_webhook_secret = "replace-with-a-long-random-secret"
 # Path to the App's private key, kept out of git (*.pem is git-ignored).
 github_app_key_file = "./github-app.pem"
+
+# Where alarm e-mails go (T3.6). AWS sends a confirmation e-mail first.
+alarm_email = "alerts@example.com"
