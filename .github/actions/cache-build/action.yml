@@ -82,6 +82,16 @@ runs:
         rm -rf -- "${WORKDIR:?}/ouroboros"
         cp -a "$GITHUB_WORKSPACE/ouroboros" "$WORKDIR/ouroboros"
 
+    - name: Pull the build image
+      # Before the build, under a limit: "docker stop" cannot end a pull that
+      # "docker run" is doing, as there is no container yet.
+      shell: bash
+      run: |
+        if ! timeout --kill-after=30 "${IMAGE_PULL_TIMEOUT:-900}" docker pull --quiet "$CROPS_IMAGE"; then
+          echo "::error::Could not pull the build image in time."
+          exit 2
+        fi
+
     - name: Copy the cache in
       shell: bash
       env:
@@ -126,7 +136,8 @@ runs:
         (
           while [ "$(date +%s)" -lt "$hard" ]; do sleep 1; done
           : > "$RUNNER_TEMP/build-hard-stop"
-          # Again if it was not running yet (an image pull that hangs).
+          # Again, in case docker had not created the container yet. The
+          # image is already here, pulled by the earlier step.
           while :; do docker stop --time 60 "$CROPS_NAME" || true; sleep 30; done
         ) > /dev/null 2>&1 &
         watchdog=$!

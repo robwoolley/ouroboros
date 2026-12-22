@@ -122,6 +122,16 @@ bitbake_step() {
     shift
     cmd="bitbake $*"
     if [ -n "$BUILD_DEADLINE" ]; then
+        if [ "$log" = fetch.log ]; then
+            # The build itself ended cleanly, so this is a build stopped at
+            # the limit (1, the database is saved), not a setup error. Not
+            # started with under a minute left either: an interrupt while
+            # bitbake is still starting would not give 0 or 1.
+            if [ $((BUILD_DEADLINE - $(date +%s))) -lt 60 ]; then
+                echo "bb-limit: time limit reached; the fetch of all sources was not started" | tee "$LOGDIR/$log"
+                fail 1 "fetching all sources was stopped at the time limit"
+            fi
+        fi
         [ "$(date +%s)" -lt "$BUILD_DEADLINE" ] || fail 2 "the time limit passed before bitbake started"
         cmd="$(printf '%q ' "$WORKDIR/ouroboros/ci/scripts/bb-limit.sh" \
             "$BUILD_DEADLINE" "$BUILD_STOP_GRACE" "$limit_flag")$*"

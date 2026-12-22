@@ -16,6 +16,8 @@
 #      exempt. The exemption is by indentation only: any block scalar nested
 #      deeper than a line whose key is `env:` is skipped, whatever its
 #      parent, so a key literally named env: under with: would hide one.
+#      Anchors and tags are stripped before (a), (b) and (d) look at a line;
+#      run: may not be an alias.
 #   e. no flow-style mapping that hides a `uses:` key, e.g. `- {uses: x@main}`
 #   f. self-hosted runner labels (ouroboros-spot, ouroboros-ondemand; D26): a
 #      file other than dry-run.yml, runner-check.yml, build.yml and
@@ -94,6 +96,18 @@ scan() {
       in_run = 0
     }
 
+    # An anchor or tag in front of a value or a key ("run: &x |",
+    # "- &x uses: a@main") must not hide it from the rules below.
+    {
+      marked = 0
+      while (match(line, /^ *(- +)?([A-Za-z0-9_.-]+:[ ]+)?[&!][^ ]*/)) {
+        head = substr(line, 1, RLENGTH); tail = substr(line, RLENGTH + 1)
+        sub(/[&!][^ ]*$/, "", head); sub(/^[ ]+/, "", tail)
+        line = head tail
+        marked = 1
+      }
+    }
+
     # Track env: mappings (values there are not an injection risk).
     !blank && !comment && env_ind >= 0 && ind <= env_ind { env_ind = -1 }
     match(line, /^ *(- )?env:[ ]*(#.*)?$/) { env_ind = index(line, "env:") - 1 }
@@ -133,6 +147,12 @@ scan() {
       val = substr(line, RLENGTH + 1)
       pre = line; sub(/[A-Za-z0-9_.-]+:[ ]*.*$/, "", pre)
       key_ind = length(pre)
+      if (line ~ /^ *(- +)?run:/) {
+        # An alias could bring in a value from an exempt env: block, and a
+        # value that starts on a later line is not seen.
+        if (val ~ /^\*/) err(FNR, "run: must not be a YAML alias")
+        if (marked && val ~ /^(#.*)?$/) err(FNR, "run: with an anchor or tag must have its value on the same line")
+      }
       if (val ~ /^[|>][-+0-9]*[ ]*(#.*)?$/) {
         in_run = 1; run_ind = key_ind
         chk_run = (env_ind >= 0 && ind > env_ind) ? 0 : 1
