@@ -230,7 +230,7 @@ repository.
 | `sstate/<release>/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
 | `downloads/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
 | `manifests/<release>/<distro>/<branch>/<run-id>.txt.zst` | every successful main or seed job | pruner |
-| `logs/<run-id>/` | every job | people, pruner report |
+| `logs/<run-id>/` | from M7 (D32): jobs that write the cache | people, pruner report |
 | `hashserv/<release>/db.sqlite.zst` | main and seed jobs (phase 1) | all jobs |
 | `hashserv/<release>/backup/<date>.sqlite.zst` | hashserv host, daily (later) | restore only |
 
@@ -307,7 +307,7 @@ milestone run in parallel where they don't depend on each other.
 | M8 | Expand: `desktop-full`, ROS world, upstream to ros/meta-ros, CROPS contributions | Rob's call |
 
 Monitoring (section 9) is built alongside: budget in M0, per-run summaries
-in M1, cost allocation tags in M2, the CloudWatch dashboard in M3 and M5.
+in M1, cost allocation tags in M2, the CloudWatch dashboard in M3; CloudWatch build metrics in M7 (D32).
 
 ### 5.2 Milestone and task documents
 
@@ -479,7 +479,7 @@ Details and setup steps are in [monitoring.md](monitoring.md).
 | Unexpected spend | Cost Anomaly Detection, daily e-mail | M0 |
 | Spend by stack and agent | Cost Explorer grouped by `owner` and `env` tags | M2 |
 | Per-run results | GitHub job summary: sstate wanted/local/mirror/missed, duration, image digest | M1 (dry run), M5 (builds) |
-| Build health over time | CloudWatch dashboard: runner launches, Spot interruptions, job duration, sstate hit rate, bucket size by prefix | M3, M5 |
+| Build health over time | CloudWatch dashboard: runner launches, Spot interruptions, job duration, sstate hit rate, bucket size by prefix | M3; build metrics M7 (D32) |
 | Project progress | `docs/status.json` feeding a dashboard of milestones, tests, hit rate and spend | M0 onward |
 
 ## Changes from the original spec

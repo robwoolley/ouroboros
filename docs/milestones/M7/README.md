@@ -21,7 +21,7 @@ The S3 sstate cache stays bounded without hurting the hit rate.
 
 ## Planned tasks
 
-T7.1 manifests · T7.2 pruner · T7.3 prune workflow · T7.4 verify
+T7.1 manifests (minimal version brought forward to M5, T5.4) · T7.2 pruner · T7.3 prune workflow · T7.4 verify
 
 ## Implementation
 

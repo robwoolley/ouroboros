@@ -30,8 +30,8 @@ Four things found in M4 shape the plan:
 - **A timed-out step saves no hash database.** The seed must stop bitbake
   cleanly before any step limit (T5.2).
 - **Interruption handling is M6.** A reclaimed Spot instance keeps what was
-  already uploaded but loses the hash database. The proposal is to run the cold
-  seed on the on-demand pool (D31).
+  already uploaded but loses the hash database. The cold seed runs on the
+  on-demand pool (D31).
 
 Order: T5.1 first; T5.2 to T5.5 in parallel after it; then the paid runs T5.6
 and T5.7; T5.8 last. Writing T5.1 to T5.5 costs nothing beyond pull-request
@@ -45,18 +45,17 @@ checks. Each paid run needs Rob's OK. Before the seed:
 Not in M5: Spot interruption handling and automatic retry (M6); pruning (M7);
 a build matrix, so jobs beyond the runner cap being dropped does not yet bite;
 push and pull-request triggers for `build.yml`; a weekly schedule for the
-seed. CloudWatch build metrics and `logs/<run-id>/` in S3 are proposed to move
-later (D32).
+seed. CloudWatch build metrics and `logs/<run-id>/` in S3 move to M7
+(D32).
 
 Cost, a guess until measured: a cold seed of 2 to 6 hours on on-demand is a few
 dollars, with a ceiling of about $9 an attempt at the watchdog limit; warm
 builds on Spot are under a dollar each. The budget is $100 a month; it showed
 $2.43 spent at the last reading during M4.
 
-## Decisions needed
+## Decisions
 
-D29 to D33 in [decisions.md](../../decisions.md) are **proposed**. D29 and D31
-must be settled before the seed; D33 before T5.1.
+D29 to D33 in [decisions.md](../../decisions.md) were accepted on 2026-12-22.
 
 Also for Rob before the seed: T04 asks for an empty bucket, and the bucket
 holds the M4 test objects. Deleting them needs Rob's OK at that point.
