@@ -193,7 +193,6 @@ check "an old stop mark does not fail the next build" run 0
 cat > "$tmp/bin/bitbake" <<'STUB'
 #!/usr/bin/env python3
 import os, signal, sys, time
-print("started", flush=True)
 count = 0
 def interrupt(number, frame):
     global count
@@ -204,6 +203,8 @@ def interrupt(number, frame):
         time.sleep(float(os.environ.get("STUB_LINGER", "0")))
         sys.exit(1)
 signal.signal(signal.SIGINT, interrupt)
+# Only now: a SIGINT before this would end the stub as it starts, with 130.
+print("started", flush=True)
 end = time.time() + float(os.environ.get("STUB_RUNS", "30"))
 while time.time() < end:
     time.sleep(0.1)
@@ -211,26 +212,37 @@ sys.exit(0)
 STUB
 chmod +x "$tmp/bin/bitbake"
 # limit <expected exit> <seconds to the deadline, or none> <grace> <VAR=value...>
-# SPOT_AT raises the Spot flag that many seconds after the start (0: before it).
-# "took" is set to the seconds the run lasted.
+# SPOT_AT raises the Spot flag that many seconds after the stand-in has started
+# (0: before bb-limit.sh runs). "took" is set to the seconds the run lasted.
+# The deadline and the graces are in whole seconds of the clock, so "1" can be
+# over in a few milliseconds. Use 3 or more for a deadline, so that the stand-in
+# has had at least 2 s to start, and 2 or more for a grace, so that the next
+# interrupt cannot follow the first before it has been handled.
 limit() {
     local want="$1" in="$2" grace="$3" rc=0 raiser="" began=$SECONDS var at=""
     shift 3
     for var in "$@"; do
         [[ "$var" != SPOT_AT=* ]] || at="${var#SPOT_AT=}"
     done
-    rm -f -- "${tmp:?}/flag" "${tmp:?}/spot" "${tmp:?}/spot-mark"
+    rm -f -- "${tmp:?}/flag" "${tmp:?}/spot" "${tmp:?}/spot-mark" "${tmp:?}/out"
     if [[ "$at" == 0 ]]; then
         : > "$tmp/spot"
     elif [[ -n "$at" ]]; then
-        (sleep "$at" && : > "$tmp/spot") &
+        (
+            # Bounded, for a stand-in that never starts.
+            for _ in $(seq 100); do
+                grep -q '^started' "$tmp/out" 2>/dev/null && break
+                sleep 0.1
+            done
+            sleep "$at" && : > "$tmp/spot"
+        ) &
         raiser=$!
     fi
     # Through a pipe in a non-interactive shell, as build.sh runs it.
     # shellcheck disable=SC2016  # expanded by the inner shell
     env -i PATH="$tmp/bin:$PATH" "$@" bash -c \
         'd=0; [ "$2" = none ] || d=$(($(date +%s) + $2))
-         "$1" "$d" "$3" "$4/flag" "$4/spot" "${SPOT_GRACE:-1}" "$4/spot-mark" target | cat; exit "${PIPESTATUS[0]}"' \
+         "$1" "$d" "$3" "$4/flag" "$4/spot" "${SPOT_GRACE:-2}" "$4/spot-mark" target | cat; exit "${PIPESTATUS[0]}"' \
         _ "$scripts/bb-limit.sh" "$in" "$grace" "$tmp" > "$tmp/out" 2>&1 || rc=$?
     took=$((SECONDS - began))
     [[ -z "$raiser" ]] || wait "$raiser"
@@ -239,10 +251,10 @@ limit() {
 interrupts() { [[ "$(grep -c '^interrupt' "$tmp/out")" == "$1" ]]; }
 check "a build inside the limit ends by itself" limit 0 30 5 STUB_RUNS=1
 check "no flag then" test ! -e "$tmp/flag"
-check "at the deadline bitbake is interrupted" limit 1 1 30
+check "at the deadline bitbake is interrupted" limit 1 3 30
 check "once" interrupts 1
 check "and the flag is made" test -e "$tmp/flag"
-check "after the grace it is interrupted again" limit 1 1 1 STUB_NEEDS=2
+check "after the grace it is interrupted again" limit 1 3 2 STUB_NEEDS=2
 check "twice" interrupts 2
 check "without a deadline or a flag bitbake ends by itself" limit 0 none 5 STUB_RUNS=2
 check "no mark then" test ! -e "$tmp/spot-mark"
@@ -252,27 +264,28 @@ check "and the mark is made" test -e "$tmp/spot-mark"
 check "the flag during the build stops it" limit 1 none 30 SPOT_AT=2
 check "with one interrupt" interrupts 1
 check "the mark, not the time-limit one" test -e "$tmp/spot-mark" -a ! -e "$tmp/flag"
-check "after the Spot grace it is interrupted again" limit 1 3600 600 SPOT_AT=2 SPOT_GRACE=2 STUB_NEEDS=2
+check "after the Spot grace it is interrupted again" limit 1 3600 600 SPOT_AT=2 SPOT_GRACE=3 STUB_NEEDS=2
 check "twice for the flag" interrupts 2
 check "without waiting for the deadline's grace" test "$took" -lt 15
 check "a bitbake that the second interrupt does not end gets a third" \
     limit 1 none 30 SPOT_AT=1 STUB_NEEDS=3
 check "three for the flag" interrupts 3
 check "about 5 s after the second" test "$took" -ge 6 -a "$took" -lt 15
-check "the same at the deadline" limit 1 1 1 STUB_NEEDS=3
+check "the same at the deadline" limit 1 3 2 STUB_NEEDS=3
 check "three for the deadline" interrupts 3
 check "with the time-limit mark only" test -e "$tmp/flag" -a ! -e "$tmp/spot-mark"
-check "never a fourth" limit 0 none 30 SPOT_AT=1 STUB_NEEDS=4 STUB_RUNS=12
+check "never a fourth" limit 0 none 30 SPOT_AT=1 STUB_NEEDS=4 STUB_RUNS=16
 check "only three" interrupts 3
 check "a bitbake that ends within a few seconds gets no third" \
     limit 1 none 30 SPOT_AT=1 STUB_NEEDS=2 STUB_LINGER=3
 check "only two" interrupts 2
-check "a flag during the deadline grace shortens it" limit 1 1 600 SPOT_AT=3 SPOT_GRACE=2 STUB_NEEDS=2
+check "a flag during the deadline grace shortens it" limit 1 3 600 SPOT_AT=4 SPOT_GRACE=2 STUB_NEEDS=2
 check "two interrupts" interrupts 2
 check "soon after the flag" test "$took" -lt 15
 check "both marks are made" test -e "$tmp/spot-mark" -a -e "$tmp/flag"
-check "a flag never lengthens the deadline grace" limit 1 1 3 SPOT_AT=2 SPOT_GRACE=600 STUB_NEEDS=2
-check "which still ends on time" test "$took" -lt 15
+check "a flag never lengthens the deadline grace" limit 1 3 6 SPOT_AT=4 SPOT_GRACE=600 STUB_NEEDS=2
+check "which still ends on time" test "$took" -lt 20
+check "although the flag was seen in it" test -e "$tmp/spot-mark" -a -e "$tmp/flag"
 
 # ---- the lock file (D33) -------------------------------------------------------
 check "an unlocked repository fails the build" run 2 STUB_UNLOCKED=1
