@@ -90,4 +90,6 @@ Order: T6.1, then T6.2 and T6.3; T6.4 at any time; T6.5 after all four.
 
 ## Implementation
 
-Not started.
+T6.1 to T6.3 are written and tested offline; one `zlib-native` run on a runner
+(51452955014) passed with no interruption. No interruption has happened yet:
+that is T6.5.
