@@ -360,7 +360,9 @@ runs:
       if: always() && steps.stage.outcome == 'success'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: build-logs
+        # One name per job: a run cannot hold two artifacts of one name, and
+        # an interrupted job is followed by its retry.
+        name: build-logs-${{ github.job }}
         path: ${{ runner.temp }}/build-logs
         if-no-files-found: warn
         retention-days: 14
@@ -441,6 +443,7 @@ runs:
         {
           echo "### Build"
           echo
+          echo "- Job: ${GITHUB_JOB:-unknown}"
           # The target is only shown if it has the expected form.
           if [[ "$TARGET" =~ ^[A-Za-z0-9][A-Za-z0-9._+:-]*$ ]]; then
             echo "- Target: \`$TARGET\`"

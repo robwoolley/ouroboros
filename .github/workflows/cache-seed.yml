@@ -8,6 +8,10 @@
 #   gh workflow run cache-seed.yml --ref main -f pool=ondemand
 # The file name is fixed: the write role's trust policy names cache-seed.yml.
 #
+# A Spot interruption (M6, D36): when the result of a seed on Spot is 75, the
+# seed-retry job runs it once more, on on-demand (costs money). Nothing else is
+# retried, and nothing retries the retry.
+#
 # Time budget inside timeout-minutes (480):
 #   0 to 420  copy the cache in, build, fetch all sources
 #   420       bitbake is asked to stop; running tasks get 20 minutes
@@ -44,8 +48,8 @@ on:
 permissions:
   contents: read
 
-# Two jobs because runs-on must be a literal label (check-workflows.sh). They
-# differ in the pool, the condition and the concurrency group only.
+# Separate jobs because runs-on must be a literal label (check-workflows.sh).
+# They differ in the pool, the condition and the concurrency group only.
 jobs:
   seed:
     if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main' && inputs.pool == 'ondemand'
@@ -109,6 +113,25 @@ jobs:
     runs-on: ouroboros-spot
     concurrency:
       group: ${{ github.ref == 'refs/heads/main' && inputs.pool == 'spot' && 'cache-wrynose' || format('cache-skipped-{0}-spot', github.run_id) }}
+      cancel-in-progress: false
+    timeout-minutes: 480
+    permissions: *permissions
+    outputs: *outputs
+    env: *env
+    steps: *steps
+
+  # The seed on on-demand, once, after an interrupted seed on Spot (D36). Only a
+  # result of 75 starts it: a lost runner gives no result and is not retried yet.
+  # The pool needs no test of its own: seed-spot has a result only if it ran.
+  seed-retry:
+    needs: seed-spot
+    if: always() && !cancelled() && github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main' && needs.seed-spot.outputs.result == '75'
+    runs-on: ouroboros-ondemand
+    # The same queue as above, which seed-spot has left by now. A retry that
+    # will be skipped has a group of its own, so that it cannot displace a
+    # pending run.
+    concurrency:
+      group: ${{ needs.seed-spot.outputs.result == '75' && 'cache-wrynose' || format('cache-skipped-{0}-retry', github.run_id) }}
       cancel-in-progress: false
     timeout-minutes: 480
     permissions: *permissions
