@@ -1,6 +1,6 @@
 ---
 name: infra
-description: Builder for AWS infrastructure (spec roles A1, A2, A5). Use for infra/terraform/ (bootstrap, storage, iam, runners, hashserv), infra/packer/ and scripts/aws/.
+description: Builder for AWS infrastructure (spec roles A1, A2, A5). Use for infra/terraform/ (bootstrap, storage, iam, runners, fis, hashserv), infra/packer/ and scripts/aws/.
 tools: Read, Write, Edit, Bash, Grep, Glob, WebFetch
 ---
 
@@ -12,7 +12,7 @@ account.
 - `infra/terraform/bootstrap` (budget, anomaly alerts, state bucket; the
   `default` workspace only)
 - `infra/terraform/storage`, `iam`, `runners`, `hashserv` (workspaces
-  `sandbox` and `prod`)
+  `sandbox` and `prod`), and `fis` (`sandbox` only)
 - `infra/packer/runner-ami`
 - `scripts/aws/`
 

@@ -389,7 +389,7 @@ Production changes go through Rob.
 - [ ] No `pull_request_target` anywhere; fork PRs get no AWS credentials (GitHub issues them no OIDC token); same-repo PRs run with the read role only
 - [ ] Fork-PR workflows require approval before they run on self-hosted runners
 - [ ] AWS credentials come only from OIDC; no access keys in secrets, files or AMIs
-- [ ] Each role's trust policy pins `repo:robwoolley/ouroboros` and the `ref` or `event`; the write and prune roles are limited to `refs/heads/main` (and the seed workflow) and exclude every pull request; `StringEquals` only, no wildcards
+- [ ] Each role's trust policy pins `repo:robwoolley/ouroboros` and the `ref` or `event`; the write and prune roles are limited to `refs/heads/main` (and the seed workflow) and exclude every pull request; for the GitHub OIDC roles, `StringEquals` only, no wildcards
 - [ ] Runners are ephemeral and a runner never takes a second job
 - [ ] Bucket has Block Public Access on and no bucket policy grants `*`
 - [ ] Third-party actions are pinned to a commit SHA
