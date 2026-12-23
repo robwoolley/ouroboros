@@ -133,7 +133,7 @@ check "no fetch after a failed build" run 1 FETCH_ALL=1 STUB_BITBAKE_RC=1
 check "no fetch pass after that" not_logged 'runall'
 check "a deadline runs bitbake under bb-limit.sh" run 0 BUILD_DEADLINE="$later" BUILD_STOP_GRACE=7
 check "with the deadline, the grace, the Spot flag and its grace" logged \
-    "-c .*/ouroboros/ci/scripts/bb-limit.sh $later 7 .*/ci-logs/time-limit $work/ci-spot/interrupted 20 .*/ci-logs/spot-stop zlib-native\$"
+    "-c .*/ouroboros/ci/scripts/bb-limit.sh $later 7 .*/ci-logs/time-limit $work/ci-spot/interrupted 15 .*/ci-logs/spot-stop zlib-native\$"
 check "bb-limit.sh watches for the flag without a deadline too" run 0 SPOT_GRACE=9
 check "with deadline 0 and the given grace" logged \
     "bb-limit.sh 0 900 .*/ci-logs/time-limit .*/ci-spot/interrupted 9 .*/ci-logs/spot-stop zlib-native\$"
@@ -200,6 +200,8 @@ def interrupt(number, frame):
     count += 1
     print("interrupt", count, flush=True)
     if count >= int(os.environ.get("STUB_NEEDS", "1")):
+        # A forced stop takes bitbake a moment.
+        time.sleep(float(os.environ.get("STUB_LINGER", "0")))
         sys.exit(1)
 signal.signal(signal.SIGINT, interrupt)
 end = time.time() + float(os.environ.get("STUB_RUNS", "30"))
@@ -253,7 +255,17 @@ check "the mark, not the time-limit one" test -e "$tmp/spot-mark" -a ! -e "$tmp/
 check "after the Spot grace it is interrupted again" limit 1 3600 600 SPOT_AT=2 SPOT_GRACE=2 STUB_NEEDS=2
 check "twice for the flag" interrupts 2
 check "without waiting for the deadline's grace" test "$took" -lt 15
-check "no third interrupt" limit 0 none 30 SPOT_AT=1 STUB_NEEDS=3 STUB_RUNS=6
+check "a bitbake that the second interrupt does not end gets a third" \
+    limit 1 none 30 SPOT_AT=1 STUB_NEEDS=3
+check "three for the flag" interrupts 3
+check "about 5 s after the second" test "$took" -ge 6 -a "$took" -lt 15
+check "the same at the deadline" limit 1 1 1 STUB_NEEDS=3
+check "three for the deadline" interrupts 3
+check "with the time-limit mark only" test -e "$tmp/flag" -a ! -e "$tmp/spot-mark"
+check "never a fourth" limit 0 none 30 SPOT_AT=1 STUB_NEEDS=4 STUB_RUNS=12
+check "only three" interrupts 3
+check "a bitbake that ends within a few seconds gets no third" \
+    limit 1 none 30 SPOT_AT=1 STUB_NEEDS=2 STUB_LINGER=3
 check "only two" interrupts 2
 check "a flag during the deadline grace shortens it" limit 1 1 600 SPOT_AT=3 SPOT_GRACE=2 STUB_NEEDS=2
 check "two interrupts" interrupts 2

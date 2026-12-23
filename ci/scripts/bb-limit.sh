@@ -16,7 +16,11 @@
 # ones and exits. After the grace a second SIGINT makes it stop the running
 # tasks too. A flag that arrives while the deadline's grace is running cuts that
 # grace to spot-grace. With the flag already up, bitbake is not started (exit 1).
-# No third SIGINT is sent: if bitbake is still up, the host stops the container.
+#
+# The forced stop only sends SIGTERM to the tasks and waits for them without a
+# limit, so a task that ignores it hangs bitbake. After 5 more seconds a third
+# SIGINT makes bitbake's UI give up (it exits 1); what is left goes with the
+# container. This applies to the flag and to the deadline.
 #
 # The shell execs bitbake, so bitbake keeps the PID that is signalled, and runs
 # in the foreground, where SIGINT is not ignored.
@@ -79,6 +83,12 @@ alive() { kill -0 "$$" 2>/dev/null; }
     done
     alive || exit 0
     echo "bb-limit: tasks still running after ${grace}s; forcing bitbake to stop"
+    kill -INT "$$"
+    for _ in 1 2 3 4 5; do
+        sleep 1
+        alive || exit 0
+    done
+    echo "bb-limit: bitbake is still waiting for its tasks; making it give up"
     kill -INT "$$"
 ) &
 
