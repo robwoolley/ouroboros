@@ -47,7 +47,7 @@
        {"id": "T4.5", "title": "Build workflow skeleton", "status": "done"},
        {"id": "T4.6", "title": "Verify M4", "status": "done"}
      ]},
-    {"id": "M5", "title": "ros-image-core cold seed and warm rebuild", "status": "in_progress",
+    {"id": "M5", "title": "ros-image-core cold seed and warm rebuild", "status": "done",
      "tasks": [
        {"id": "T5.1", "title": "Lock every layer", "status": "done"},
        {"id": "T5.2", "title": "Seed workflow and full fetch", "status": "done"},
@@ -57,7 +57,7 @@
        {"id": "T5.6", "title": "Cold seed", "status": "done"},
        {"id": "T5.7", "title": "Warm rebuild", "status": "done"},
        {"id": "T5.8", "title": "Verify M5", "status": "done"},
-       {"id": "T5.9", "title": "Mirror shallow git sources", "status": "in_progress"}
+       {"id": "T5.9", "title": "Mirror shallow git sources", "status": "done"}
      ]},
     {"id": "M6", "title": "Spot resilience", "status": "todo", "tasks": []},
     {"id": "M7", "title": "Cache ops", "status": "todo", "tasks": []},
@@ -65,7 +65,7 @@
   ],
   "tests": {
     "T01": "pass", "T02": null, "T03": null, "T04": "pass", "T05": "pass", "T06": "pass",
-    "T07": null, "T08": "fail", "T09": null, "T10": null, "T11": null, "T12": null, "T13": "pass"
+    "T07": null, "T08": "pass", "T09": null, "T10": null, "T11": null, "T12": null, "T13": "pass"
   },
   "status_values": ["todo", "drafted", "in_progress", "done", "blocked"]
 }

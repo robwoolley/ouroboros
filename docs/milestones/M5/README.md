@@ -1,6 +1,6 @@
 # M5: ros-image-core cold seed and warm rebuild
 
-Status: in_progress · Gate: T04, T05, T06, T08
+Status: done · Gate: T04, T05, T06, T08
 
 ## Objective
 
@@ -72,7 +72,7 @@ holds the M4 test objects. Deleting them needs Rob's OK at that point.
 | T5.6 Cold seed | orchestrator | done | [T5.6](T5.6-cold-seed.md) |
 | T5.7 Warm rebuild | orchestrator | done | [T5.7](T5.7-warm-rebuild.md) |
 | T5.8 Verify M5 | verifier | done | [T5.8](T5.8-verify.md) |
-| T5.9 Mirror shallow git sources | container-build | in progress | [T5.9](T5.9-shallow-mirror.md) |
+| T5.9 Mirror shallow git sources | container-build | done | [T5.9](T5.9-shallow-mirror.md) |
 
 ## Implementation
 
@@ -81,9 +81,26 @@ host steps, the seed workflow with its manifest, the mirror-only mode (passing
 and failing) and an OIDC login after 330 minutes; the task files have the
 targets and run numbers. The cold seed (T5.6) passed at the first
 attempt in 2 h 6 min. The warm rebuild (T5.7) took
-10 minutes with 3 of 4273 sstate tasks missed. The gate failed on T08; see below.
+10 minutes with 3 of 4273 sstate tasks missed. The gate passed after T5.9; see below.
 
 ## Gate result
+
+**PASS** on 2026-12-23 (verifier, `main` at b143999): T08 was run again and
+passes. T04, T05 and T06 stand from the first run at 504ed5e, as the only code
+change since (T5.9, which downloads are mirrored) leaves task signatures alone.
+
+| Test | Result | Evidence |
+| --- | --- | --- |
+| T04 Cold seed | pass (504ed5e) | run 51333612842 |
+| T05 Warm build | pass (504ed5e) | run 51362835512; the second seed 51396729790 at b143999 also missed 3 of 4273 |
+| T06 Yocto mirror use (D34) | pass (504ed5e) | as below |
+| T08 Downloads mirror | pass | run 51401257200: only our mirror, CDN and cache writes off; 715 `do_fetch` tasks, none failed; uninative fetched |
+
+The mirror that passed was filled by the cold seed and the second seed; a
+single cold seed with T5.9 has not been run. No instance was left running. AWS
+Budgets showed $3.05 of $100, which lags behind.
+
+### First run
 
 **FAIL** on 2026-12-23 (verifier, `main` at 504ed5e): T04, T05 and T06 pass,
 T08 fails.
