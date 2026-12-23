@@ -14,34 +14,53 @@ EC2 gives two minutes' notice. Within that the job must notice, stop bitbake,
 upload what is left and save the hash database.
 
 - **One watcher on the host.** `spot-watch.sh` runs on the runner host, since the
-  container cannot reach the metadata service (D24). It is started by the job
-  from the checkout, so no AMI rebuild is needed (D35). On a notice it records
-  the interruption for the host and drops a flag file in the workdir.
+  container cannot reach the metadata service (D24). The job starts it from the
+  checkout, so no AMI rebuild is needed (D35). On a notice it records the
+  interruption in `RUNNER_TEMP`, which build code cannot reach, and raises a
+  flag for the container.
+- **The flag is written safely.** Build code controls the workdir, so the host
+  must not follow a symlink there: the flag is made without following links on
+  any path component, or in a host-owned directory mounted read-only (T6.1
+  chooses). A stale flag is removed before the build.
 - **One stopper in the container.** `bb-limit.sh` already stops bitbake cleanly
-  at a deadline; it also watches the flag, with a much shorter grace. This
-  replaces `bb-spot.sh` (D35).
-- **The host decides the result.** It reports 75 from its own record, never
-  from the file in the workdir, which build code can write.
-- **Save what was done.** The upload loop has already sent most objects. After a
-  75 the job drains with a short limit and saves the hash database.
+  at a deadline; it also watches the flag, with a much shorter grace, including
+  while it is already waiting out a deadline. This replaces `bb-spot.sh` (D35).
+- **A host backstop.** The flag can be deleted and the container can hang, so
+  the host stops the container a fixed time after the notice. After that forced
+  stop the database is saved only if it passes the integrity check.
+- **Notice at any time.** Before bitbake starts, during parsing or between the
+  build and the fetch pass, no new bitbake starts and the result is 75.
+- **The host decides the result** from its own record.
+- **Save what matters first.** The upload loop has already sent most objects.
+  After a 75 the job saves the hash database, then drains with a short limit,
+  and skips the manifest and anything else not needed.
 - **Retry once on on-demand** (D36), as a second job in the same workflow, so
   the write role's trust does not change.
 - **Test with AWS Fault Injection Service** (D37), which sends a real
   interruption notice to a sandbox runner.
 
-Time budget after the notice, to be measured:
+Time budget after the notice. These are targets to be measured, and they leave
+little spare of the 120 seconds:
 
 | Step | Seconds, at most |
 | --- | --- |
-| notice the flag | 10 |
+| notice seen and flagged | 10 |
 | first interrupt, then second | 20 |
-| container gone | 20 |
-| drain | 45 |
+| host stops the container, if still up | 20 |
 | save the hash database | 15 |
+| drain | 30 |
+| step changes, login, reporting | 25 |
 
 Not known yet, and checked by T6.1 and T6.5: whether bitbake's forced stop
-ends long compile tasks quickly enough, and whether the runner still reports
-the job's result before the instance goes.
+ends long compile tasks quickly enough (it only sends SIGTERM to them), how long
+a database save takes, and what GitHub reports when an instance goes: a
+failure or a cancellation, and after how long.
+
+Accepted: the retry joins the release's build queue, which holds one pending
+job, so it can displace another queued build or be displaced by a newer one.
+The on-demand cap stays at 1, so a retry can wait, and is dropped from the
+launch queue after an hour. A retry costs at most one on-demand job of the
+same time limit (about $5 for a build, $9 for a seed, estimated).
 
 Cost: writing and reviewing costs nothing on AWS. The tests are a few short
 Spot and on-demand runs and FIS actions, probably a few dollars in all. Each
