@@ -20,8 +20,11 @@
 #      run: may not be an alias. A run: value may not go on to a second line
 #      unless it is a block scalar, and a run: with nothing after it may only
 #      be followed by the keys of a mapping (as under defaults:).
-#      A quoted mapping key ("run": ..., 'uses': ...) is not allowed, as the
-#      rules here would not see it.
+#      A run: value that starts with a quote must close it on the same line:
+#      a quoted scalar may go on at any indentation, on lines that look like
+#      comments. A quoted mapping key ("run": ..., 'uses': ...), a space before
+#      a key's colon (run : x) and a "? key" are not allowed, as the rules here
+#      would not see them.
 #   e. no flow-style mapping that hides a `uses:` key, e.g. `- {uses: x@main}`
 #   f. self-hosted runner labels (ouroboros-spot, ouroboros-ondemand; D26): a
 #      file other than dry-run.yml, runner-check.yml, build.yml and
@@ -130,6 +133,12 @@ scan() {
     line ~ /^ *(- +)?("([^"\\]|\\.)*"|\047[^\047]*\047)[ ]*:([ ]|$)/ {
       err(FNR, "quoted mapping keys are not allowed (write the key without quotes)")
     }
+    line ~ /^ *(- +)?[A-Za-z0-9_.-]+[ ]+:([ ]|$)/ {
+      err(FNR, "a space before the colon of a key is not allowed")
+    }
+    line ~ /^ *(- +)?\?([ ]|$)/ {
+      err(FNR, "\"? key\" mappings are not allowed")
+    }
 
     # A new step ("- ..."), or any dedent to step level, ends the previous step.
     line ~ /^ *- / && ind <= step_ind || (step_ind && ind < step_ind) {
@@ -169,6 +178,9 @@ scan() {
         # value that starts on a later line is not seen.
         if (val ~ /^\*/) err(FNR, "run: must not be a YAML alias")
         if (marked && val ~ /^(#.*)?$/) err(FNR, "run: with an anchor or tag must have its value on the same line")
+        if ((val ~ /^"/ && val !~ /^"([^"\\]|\\.)*"[ ]*(#.*)?$/) ||
+            (val ~ /^\047/ && val !~ /^\047([^\047]|\047\047)*\047[ ]*(#.*)?$/))
+          err(FNR, "run: with a quoted value must close the quote on the same line")
       }
       if (line ~ /^ *(- +)?run:/ && val !~ /^[|>][-+0-9]*[ ]*(#.*)?$/) {
         cont_ind = key_ind

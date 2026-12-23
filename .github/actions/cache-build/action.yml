@@ -303,7 +303,8 @@ runs:
         log="$RUNNER_TEMP/build-logs/build__ci-logs__bitbake.log"
         fetch="$RUNNER_TEMP/build-logs/build__ci-logs__fetch.log"
         # bitbake puts "Initialising tasks..." in front of the sstate line.
-        results() { { grep -oE '(Sstate summary|Tasks Summary):.*' "$1" || true; } | tail -n 5 | cut -c 1-300 | sed 's/^/    /'; }
+        # Without carriage returns, which would end a line of the code block.
+        results() { tr -d '\r' < "$1" | { grep -aoE '(Sstate summary|Tasks Summary):.*' || true; } | tail -n 5 | cut -c 1-300 | sed 's/^/    /'; }
         # The accounting file was written where build code can write: only the
         # header and well-formed rows are shown, and only so many of them.
         accounting="$RUNNER_TEMP/build-logs/build__ci-logs__sstate-accounting.tsv"
@@ -324,7 +325,7 @@ runs:
           echo "- Result: $ACTION_STATUS (build exit code: ${BUILD_RC:-none}, ${BUILD_SECONDS:-0} s)"
           echo "- Cache write: $CACHE_WRITE; Yocto CDN: $USE_CDN; fetch all sources: $FETCH_ALL; AWS session: $CACHE_SESSION_SECONDS s"
           if [ "${MIRROR_ONLY:-0}" = 1 ]; then
-            echo "- Mirror only: sources fetched from our download mirror alone; nothing was built (T08)"
+            echo "- Mode: mirror only (T08): fetch sources with only our download mirror allowed; no build"
           fi
           if [[ "${JOB_STARTED:-}" =~ ^[0-9]+$ ]]; then
             echo "- Time from the first step: $(($(date +%s) - JOB_STARTED)) s"
