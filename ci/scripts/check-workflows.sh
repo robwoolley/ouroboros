@@ -17,7 +17,11 @@
 #      deeper than a line whose key is `env:` is skipped, whatever its
 #      parent, so a key literally named env: under with: would hide one.
 #      Anchors and tags are stripped before (a), (b) and (d) look at a line;
-#      run: may not be an alias.
+#      run: may not be an alias. A run: value may not go on to a second line
+#      unless it is a block scalar, and a run: with nothing after it may only
+#      be followed by the keys of a mapping (as under defaults:).
+#      A quoted mapping key ("run": ..., 'uses': ...) is not allowed, as the
+#      rules here would not see it.
 #   e. no flow-style mapping that hides a `uses:` key, e.g. `- {uses: x@main}`
 #   f. self-hosted runner labels (ouroboros-spot, ouroboros-ondemand; D26): a
 #      file other than dry-run.yml, runner-check.yml, build.yml and
@@ -35,8 +39,8 @@
 #
 # Remaining limits: this is a line-based awk scan, not a YAML parser. It
 # relies on yamllint (braces: forbid non-empty, indentation, quoting) to keep
-# files in plain block style, so anchors/aliases, multi-line flow sequences,
-# quoted keys and `uses:` hidden in other exotic YAML forms are not seen. It
+# files in plain block style, so anchors/aliases, multi-line flow sequences
+# and `uses:` hidden in other exotic YAML forms are not seen. It
 # only checks that a checkout step contains the persist-credentials line, not
 # that the line is under with:. It cannot tell whether a pinned SHA is the
 # commit the tag comment claims.
@@ -76,7 +80,7 @@ scan() {
     }
     function indent_of(s) { match(s, /^ */); return RLENGTH }
 
-    FNR == 1 { end_step(); in_run = 0; step_ind = 0; env_ind = -1 }
+    FNR == 1 { end_step(); in_run = 0; step_ind = 0; env_ind = -1; cont_ind = -1 }
 
     {
       sub(/\r$/, "")   # CRLF files
@@ -113,6 +117,19 @@ scan() {
     match(line, /^ *(- )?env:[ ]*(#.*)?$/) { env_ind = index(line, "env:") - 1 }
 
     comment { next }
+
+    # (d) the line after a run: that did not start a block scalar. Anything
+    # indented further is the rest of its value, or all of it, and is not
+    # scanned; after an empty run: only the keys of a mapping are accepted.
+    !blank && cont_ind >= 0 {
+      if (ind > cont_ind && !(cont_empty && line ~ /^ *[A-Za-z0-9_.-]+:([ ]|$)/))
+        err(FNR, "run: value on a following line (write it on the run: line, or use a block scalar)")
+      cont_ind = -1
+    }
+
+    line ~ /^ *(- +)?("([^"\\]|\\.)*"|\047[^\047]*\047)[ ]*:([ ]|$)/ {
+      err(FNR, "quoted mapping keys are not allowed (write the key without quotes)")
+    }
 
     # A new step ("- ..."), or any dedent to step level, ends the previous step.
     line ~ /^ *- / && ind <= step_ind || (step_ind && ind < step_ind) {
@@ -152,6 +169,10 @@ scan() {
         # value that starts on a later line is not seen.
         if (val ~ /^\*/) err(FNR, "run: must not be a YAML alias")
         if (marked && val ~ /^(#.*)?$/) err(FNR, "run: with an anchor or tag must have its value on the same line")
+      }
+      if (line ~ /^ *(- +)?run:/ && val !~ /^[|>][-+0-9]*[ ]*(#.*)?$/) {
+        cont_ind = key_ind
+        cont_empty = (val ~ /^(#.*)?$/)
       }
       if (val ~ /^[|>][-+0-9]*[ ]*(#.*)?$/) {
         in_run = 1; run_ind = key_ind
