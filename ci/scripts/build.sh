@@ -20,7 +20,7 @@
 #                  (bb-limit.sh) and the build fails with 1. Unset: no limit.
 #   BUILD_STOP_GRACE  seconds running tasks get after that (default 900)
 #   SPOT_GRACE     seconds running tasks get once the host has flagged a Spot
-#                  interruption in WORKDIR/ci-spot/interrupted (default 20, D35).
+#                  interruption in WORKDIR/ci-spot/interrupted (default 15, D35).
 #                  Once the flag is up no bitbake is started, and a bitbake
 #                  that the flag stopped makes the build fail with 1.
 #   MIRROR_ONLY    0 (default) or 1: instead of building, fetch the sources of
@@ -49,7 +49,7 @@ TARGET="${TARGET:-zlib-native}"
 FETCH_ALL="${FETCH_ALL:-0}"
 BUILD_DEADLINE="${BUILD_DEADLINE:-}"
 BUILD_STOP_GRACE="${BUILD_STOP_GRACE:-900}"
-SPOT_GRACE="${SPOT_GRACE:-20}"
+SPOT_GRACE="${SPOT_GRACE:-15}"
 MIRROR_ONLY="${MIRROR_ONLY:-0}"
 kas_dir=ouroboros/ci/kas
 
