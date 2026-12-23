@@ -114,7 +114,10 @@ runs:
       run: |
         log="${RUNNER_TEMP:?}/spot-watch.log"
         # A session of its own: it outlives this step, and is stopped as one.
-        setsid "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-watch.sh" < /dev/null > "$log" 2>&1 &
+        # It asks only the metadata service and docker, so it gets no token.
+        env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+          -u ACTIONS_RUNTIME_TOKEN \
+          setsid "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-watch.sh" < /dev/null > "$log" 2>&1 &
         pid=$!
         echo "$pid" > "$RUNNER_TEMP/spot-watch.pid"
         rm -f -- "$RUNNER_TEMP/spot-stopped"

@@ -1024,6 +1024,35 @@ class Interrupted(Base):
     def test_notice_during_the_drain(self):
         self.interrupted_drain(before=False)
 
+    def failing_drain(self, limit, **control):
+        """An upload that fails by itself, with a notice recorded."""
+        self.control(fail_match="bad", **control)
+        self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
+        self.write(self.out("downloads", "bad"))
+        self.write(self.out("downloads", "good"))
+        self.notice()
+        out = self.run_sync("drain", rc=1, CACHE_SPOT_DRAIN_TIMEOUT=limit,
+                            CACHE_DRAIN_TIMEOUT="600")
+        self.assertNotIn("Spot interruption", out)
+        self.assertEqual(self.read(self.state("drain")).strip(), "incomplete")
+
+    def test_a_failed_upload_is_not_forgiven(self):
+        self.failing_drain("30")
+        self.assertIn("downloads/good", self.s3())
+
+    def test_nor_when_the_short_limit_also_passes(self):
+        # "bad" fails at once; "good" hangs until the short limit cuts it off.
+        self.failing_drain("10", hang=300)
+        self.assertNotIn("downloads/good", self.s3())
+
+    def test_the_usual_limit_is_not_forgiven(self):
+        self.control(hang=300)
+        self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
+        self.write(self.out("downloads", "a"))
+        self.notice()
+        self.run_sync("drain", rc=1, CACHE_DRAIN_TIMEOUT="2", CACHE_SPOT_DRAIN_TIMEOUT="600")
+        self.assertEqual(self.read(self.state("drain")).strip(), "incomplete")
+
     def test_a_complete_drain_stays_ok(self):
         self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
         self.write(self.out("downloads", "a"))
@@ -1083,6 +1112,32 @@ with helper.bounded(limit, "the test", lambda: print("last", flush=True)):
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn("the test did not end in its time limit", done.stdout)
         self.assertIn("last", done.stdout)
+
+    def test_the_backstop_leaves_no_child_behind(self):
+        self.notice()
+        pids = self.path("pids")
+        # A child and a grandchild, as aws or zstd and what they start.
+        code = """
+import importlib.util, subprocess, sys, time
+spec = importlib.util.spec_from_file_location("cache_sync", sys.argv[1])
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+helper.SPOT_HARD_MARGIN = 10
+limit = helper.SpotLimit("CACHE_SPOT_SAVE_TIMEOUT", 1)
+with helper.bounded(limit, "the test"):
+    child = subprocess.Popen(
+        ["sh", "-c", 'sleep 300 & echo $$ $! > "$0.new"; mv "$0.new" "$0"; wait', sys.argv[2]],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(300)
+"""
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", code, os.path.join(SCRIPTS, "cache-sync.py"), pids],
+            env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        found = [int(pid) for pid in self.read(pids).split()]
+        self.assertEqual(len(found), 2)
+        for pid in found:
+            self.assert_gone(pid)
 
     def test_staging_stops_at_the_limit(self):
         helper = load_helper()

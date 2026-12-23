@@ -984,6 +984,21 @@ check "with no word of an early end" test "$(grep -c 'ended early' "$tmp/out")" 
 check "and stops the whole watcher" eventually group_gone "$watcher"
 check "a watcher that is gone is reported" watch_step "Stop the Spot watcher" 0
 check "as ended early" grep -q '^::warning::The Spot watcher ended early' "$tmp/out"
+# A stand-in that writes down the environment it was started with.
+cat > "$tmp/ws3/ouroboros/ci/scripts/spot-watch.sh" <<'STUB'
+#!/bin/sh
+env > "$RUNNER_TEMP/watch.env"
+echo 'spot-watch: watching'
+exec sleep 120
+STUB
+check "the watcher starts with the job's tokens set" action_step "Start the Spot watcher" 0 \
+    GITHUB_WORKSPACE="$tmp/ws3" WORKDIR="$tmp/watch-work" ACTIONS_ID_TOKEN_REQUEST_TOKEN=t1 \
+    ACTIONS_ID_TOKEN_REQUEST_URL=u1 ACTIONS_RUNTIME_TOKEN=t2
+check "it has its own settings" grep -q -x "CROPS_NAME=ouroboros-build-1-1" "$rt/watch.env"
+check "and no token" test "$(grep -c -E '^ACTIONS_(ID_TOKEN_REQUEST_(TOKEN|URL)|RUNTIME_TOKEN)=' "$rt/watch.env")" = 0
+watcher="$(cat "$rt/spot-watch.pid")"
+check "the stop step ends it" watch_step "Stop the Spot watcher" 0
+check "all of it" eventually group_gone "$watcher"
 printf '#!/bin/sh\necho "::error::spot-watch: broken"\nexit 2\n' > "$tmp/ws3/ouroboros/ci/scripts/spot-watch.sh"
 check "a watcher that cannot start is 2" watch_step "Start the Spot watcher" 2
 check "with what it said" grep -q 'spot-watch: broken' "$tmp/out"
