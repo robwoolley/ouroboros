@@ -13,8 +13,8 @@
 # temporary name and are renamed, without lock files; .siginfo is written
 # before its archive; sstate objects fetched from a mirror are not copied; an
 # unusable target directory is an error instead of a warning; the .reused
-# marker is made by ci_accounting.bbclass; gitsm submodules and the uninative
-# tarball are copied too.
+# marker is made by ci_accounting.bbclass; gitsm submodules, the uninative
+# tarball and shallow tarballs are copied too.
 #
 # To update the downloads outbox, set
 #   UPDATE_DOWNLOADS_MIRROR = "1"
@@ -124,12 +124,19 @@ python downloads_mirror_update() {
             try:
                 if ud.type == "file":
                     continue
-                if hasattr(ud, "fullmirror"):
-                    localfile = ud.fullmirror
+                # An SCM URL names the tarballs bitbake asks a mirror for: with
+                # BB_GIT_SHALLOW the gitshallow_ one, then the full one. Copy
+                # each that is here; its localpath is a clone directory.
+                if ud.mirrortarballs:
+                    localfiles = [os.path.join(dl_dir, name) for name in ud.mirrortarballs]
+                    # A symlink counts: the mirror has that one already.
+                    if not any(os.path.exists(f) for f in localfiles):
+                        bb.warn("mirror_updates: no tarball to copy for %s" % ud.url)
                 else:
                     ud.setup_localpath(d)
-                    localfile = ud.localpath
-                mirror_update_download(localfile, outdir, dl_dir)
+                    localfiles = [ud.localpath]
+                for localfile in localfiles:
+                    mirror_update_download(localfile, outdir, dl_dir)
             except Exception as exc:
                 bb.warn("mirror_updates: error copying download for %s: %s" % (ud.url, exc))
 }
