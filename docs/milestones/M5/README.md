@@ -92,8 +92,8 @@ T08 fails.
 | --- | --- | --- |
 | T04 Cold seed | pass | run 51333612842: empty cache, 2 h 6 min; sstate, downloads, hash database and manifest uploaded, 0 failed |
 | T05 Warm build | pass | run 51362835512: 10 min, 3 of 4273 sstate tasks missed |
-| T06 Yocto mirror use (D34) | pass | all 732 `core` objects in our bucket that the warm run could have used were asked of the CDN: 253 are there, 479 are not, matching the accounting (253 from the CDN, 479 from our cache) |
-| T08 Downloads mirror | **fail** | run 51367269019: 5 of 1430 fetch tasks failed with `NetworkAccess` |
+| T06 Yocto mirror use (D34) | pass | all 732 `core` objects in our bucket that the warm run could have used were asked of the CDN: 253 are there, 479 are not. The 479 matches the accounting's count from our cache; the 253 are among its 1196 from the CDN |
+| T08 Downloads mirror | **fail** | run 51367269019: 5 of 715 `do_fetch` tasks failed with `NetworkAccess` |
 
 - **T08:** the mirror has no `gitshallow_` tarball for `binutils` or `glibc`.
   Likely cause, from reading the code and not reproduced:
@@ -101,5 +101,7 @@ T08 fails.
   these recipes use a shallow one (`fullshallow`). Fix: T5.9.
 - T06 was checked after the warm run, and which objects came from our cache is
   inferred from matching counts.
+- After the run no instance was left running. AWS Budgets showed $3.05 of $100
+  spent; billing lags, so the day's runs may not all be in it.
 - Seen, not a failure: the seed built at least 253 `core` objects that the CDN
   serves now. Why has not been investigated.

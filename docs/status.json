@@ -64,8 +64,8 @@
     {"id": "M8", "title": "Expand", "status": "todo", "tasks": []}
   ],
   "tests": {
-    "T01": "pass", "T02": null, "T03": null, "T04": null, "T05": null, "T06": null,
-    "T07": null, "T08": null, "T09": null, "T10": null, "T11": null, "T12": null, "T13": "pass"
+    "T01": "pass", "T02": null, "T03": null, "T04": "pass", "T05": "pass", "T06": "pass",
+    "T07": null, "T08": "fail", "T09": null, "T10": null, "T11": null, "T12": null, "T13": "pass"
   },
   "status_values": ["todo", "drafted", "in_progress", "done", "blocked"]
 }
