@@ -21,6 +21,9 @@
 #   hashserv-*     CI_HASHSERV_DB (save also needs CACHE_WRITE=1)
 #   optional       CACHE_SESSION_SECONDS (900-3600), CACHE_PUSH_INTERVAL,
 #                  CACHE_DRAIN_TIMEOUT, CACHE_PARALLEL, CI_KAS_CONFIG
+#   after a Spot   drain and hashserv-save have CACHE_SPOT_DRAIN_TIMEOUT (25) and
+#   interruption   CACHE_SPOT_SAVE_TIMEOUT (20) seconds once
+#                  RUNNER_TEMP/spot-interrupted is there (T6.2)
 #
 # Exit codes (spec 3.5): 0 success, 1 failure, 2 configuration or setup error.
 #

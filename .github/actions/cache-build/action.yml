@@ -22,6 +22,13 @@
 # the checkout in GITHUB_WORKSPACE, which the container cannot change. The
 # container gets a copy under WORKDIR, no credentials and no bucket name.
 # Everything under WORKDIR is untrusted after the build step starts.
+#
+# A Spot interruption (M6, D35): spot-watch.sh runs on the host from before the
+# image pull to the end of the job and records a notice in RUNNER_TEMP. From
+# then on spot-guard.sh stops or skips what is not needed, the drain and the
+# hash database save get short limits (cache-sync.py), and no manifest is
+# written. The "result" output is 75 if the build had not succeeded.
+# SPOT_GRACE and SPOT_STOP_AFTER (spec 3.3) may be set in the job's env.
 
 name: cache-build
 description: Copy the cache in, build in the CROPS container, upload, save logs and summarise.
@@ -36,6 +43,11 @@ inputs:
   write-role:
     description: "write role ARN (from a secret); used when CACHE_WRITE is 1"
     default: ""
+
+outputs:
+  result:
+    description: "0 success, 1 build failure, 2 config or setup error, 75 Spot interruption (spec 3.5)"
+    value: ${{ steps.result.outputs.result }}
 
 runs:
   using: composite
@@ -91,6 +103,30 @@ runs:
         rm -rf -- "${WORKDIR:?}/ouroboros"
         cp -a "$GITHUB_WORKSPACE/ouroboros" "$WORKDIR/ouroboros"
 
+    - name: Start the Spot watcher
+      # From the checkout in GITHUB_WORKSPACE, which the container cannot
+      # change, and before anything slow, so that a notice at any time is
+      # recorded. Its output is printed at the end of the job.
+      shell: bash
+      run: |
+        log="${RUNNER_TEMP:?}/spot-watch.log"
+        # A session of its own: it outlives this step, and is stopped as one.
+        setsid "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-watch.sh" < /dev/null > "$log" 2>&1 &
+        pid=$!
+        echo "$pid" > "$RUNNER_TEMP/spot-watch.pid"
+        # It clears an old flag before it says that it is watching.
+        for _ in $(seq 100); do
+          if grep -q '^spot-watch: watching' "$log"; then
+            exit 0
+          fi
+          kill -0 "$pid" 2>/dev/null || break
+          sleep 0.1
+        done
+        cat "$log"
+        kill -TERM -- "-$pid" 2>/dev/null || true
+        echo "::error::The Spot watcher did not start."
+        exit 2
+
     - name: Pull the build image
       id: image
       # Before the build, under a limit: "docker stop" cannot end a pull that
@@ -98,7 +134,11 @@ runs:
       shell: bash
       run: |
         start="$(date +%s)"
-        if ! timeout --kill-after=30 "${IMAGE_PULL_TIMEOUT:-900}" docker pull --quiet "$CROPS_IMAGE"; then
+        rc=0
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-guard.sh" \
+          timeout --kill-after=30 "${IMAGE_PULL_TIMEOUT:-900}" docker pull --quiet "$CROPS_IMAGE" || rc=$?
+        [ "$rc" != 75 ] || exit 75
+        if [ "$rc" != 0 ]; then
           echo "::error::Could not pull the build image in time."
           exit 2
         fi
@@ -111,7 +151,8 @@ runs:
         AWS_ROLE_READ: ${{ env.CACHE_WRITE != '1' && inputs.read-role || '' }}
         AWS_ROLE_WRITE: ${{ env.CACHE_WRITE == '1' && inputs.write-role || '' }}
       run: |
-        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" pull | tee "$RUNNER_TEMP/pull.log"
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-guard.sh" \
+          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" pull | tee "$RUNNER_TEMP/pull.log"
 
     - name: Restore the hash database
       shell: bash
@@ -120,7 +161,8 @@ runs:
         AWS_ROLE_READ: ${{ env.CACHE_WRITE != '1' && inputs.read-role || '' }}
         AWS_ROLE_WRITE: ${{ env.CACHE_WRITE == '1' && inputs.write-role || '' }}
       run: |
-        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" hashserv-restore
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-guard.sh" \
+          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" hashserv-restore
 
     - name: Start the upload loop
       id: push
@@ -130,12 +172,17 @@ runs:
         CI_BUCKET: ${{ inputs.bucket }}
         AWS_ROLE_WRITE: ${{ inputs.write-role }}
       run: |
+        # Not stopped half-way: the loop it starts would be left behind.
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-guard.sh"
         "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" push-start
 
     - name: Build
       id: build
       shell: bash
       run: |
+        # After a notice no build is started: the step ends with 75 and no
+        # exit code, so that there is nothing to save.
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-guard.sh"
         start="$(date +%s)"
         rc=0
         # build.sh hands this to bitbake's watcher (bb-limit.sh).
@@ -206,7 +253,9 @@ runs:
         running() { docker ps --quiet --filter "name=^${CROPS_NAME}\$"; }
         if [ -n "$(running)" ]; then
           echo "::warning::The build container was still running; stopping it."
-          docker stop --time 30 "$CROPS_NAME" > /dev/null || true
+          grace=30
+          [ ! -e "${RUNNER_TEMP:?}/spot-interrupted" ] || grace=5
+          docker stop --time "$grace" "$CROPS_NAME" > /dev/null || true
           if [ -n "$(running)" ]; then
             echo "::error::The build container could not be stopped."
             exit 1
@@ -238,7 +287,16 @@ runs:
         AWS_ROLE_WRITE: ${{ inputs.write-role }}
       run: |
         log="$RUNNER_TEMP/save.log"
-        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" hashserv-save "$BUILD_RC" | tee "$log"
+        rc=0
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" hashserv-save "$BUILD_RC" | tee "$log" || rc=$?
+        # After a notice a save that did not happen is only a warning: it must
+        # not fail a build that had succeeded, and any other has failed already.
+        if [ -e "$RUNNER_TEMP/spot-interrupted" ] &&
+          ! grep -q '^cache-sync: saved the hash database' "$log"; then
+          echo "::warning::Spot interruption: the hash database was not saved."
+          exit 0
+        fi
+        [ "$rc" = 0 ] || exit "$rc"
         # hashserv-save exits 0 when it finds no database, so check that a
         # successful build really saved one.
         if [ "$BUILD_RC" = 0 ] && ! grep -q '^cache-sync: saved the hash database' "$log"; then
@@ -259,6 +317,11 @@ runs:
         CI_BUCKET: ${{ inputs.bucket }}
         AWS_ROLE_WRITE: ${{ inputs.write-role }}
       run: |
+        # Not needed, and the two minutes after a notice are not for it.
+        if [ -e "${RUNNER_TEMP:?}/spot-interrupted" ]; then
+          echo "::notice::Spot interruption: no manifest is written."
+          exit 0
+        fi
         "$GITHUB_WORKSPACE/ouroboros/ci/scripts/write-manifest.sh" "$BUILD_RC"
 
     - name: Collect logs
@@ -286,6 +349,49 @@ runs:
         if-no-files-found: warn
         retention-days: 14
 
+    - name: Stop the Spot watcher
+      # After the build step: between a notice and the end of that step the
+      # watcher is still to stop the container.
+      if: always()
+      shell: bash
+      run: |
+        log="${RUNNER_TEMP:?}/spot-watch.log"
+        pid=""
+        if [ -f "$RUNNER_TEMP/spot-watch.pid" ]; then
+          read -r pid < "$RUNNER_TEMP/spot-watch.pid" || true
+        fi
+        if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && ((pid > 1)); then
+          if ! kill -0 "$pid" 2>/dev/null && [ ! -e "$RUNNER_TEMP/spot-interrupted" ]; then
+            echo "::warning::The Spot watcher ended early; an interruption may have gone unnoticed."
+          fi
+          kill -TERM -- "-$pid" 2>/dev/null || true
+        fi
+        # Its own lines, with no text from the build.
+        [ ! -f "$log" ] || cat "$log"
+
+    - name: Job result
+      # Spec 3.5, decided by the host from its own record (D35). For T6.3.
+      id: result
+      if: always()
+      shell: bash
+      env:
+        BUILD_RC: ${{ steps.build.outputs.rc }}
+        ACTION_STATUS: ${{ github.action_status }}
+      run: |
+        if [ -e "${RUNNER_TEMP:?}/spot-interrupted" ] && [ "$BUILD_RC" != 0 ]; then
+          result=75
+        else
+          case "$BUILD_RC" in
+            # A build that passed and a later step that failed is a failure.
+            0) if [ "$ACTION_STATUS" = success ]; then result=0; else result=1; fi ;;
+            1) result=1 ;;
+            # No build, or one that did not finish normally.
+            *) result=2 ;;
+          esac
+        fi
+        echo "result=$result" >> "$GITHUB_OUTPUT"
+        echo "Job result: $result"
+
     - name: Summary
       if: always()
       shell: bash
@@ -298,6 +404,7 @@ runs:
         DRAIN_SECONDS: ${{ steps.drain.outputs.seconds }}
         # job.status is not updated until the whole action has ended.
         ACTION_STATUS: ${{ github.action_status }}
+        RESULT: ${{ steps.result.outputs.result }}
       run: |
         # Reads only the host's copies, never a path under WORKDIR.
         log="$RUNNER_TEMP/build-logs/build__ci-logs__bitbake.log"
@@ -323,6 +430,16 @@ runs:
             echo "- Target: \`$TARGET\`"
           fi
           echo "- Result: $ACTION_STATUS (build exit code: ${BUILD_RC:-none}, ${BUILD_SECONDS:-0} s)"
+          echo "- Job result: ${RESULT:-none}"
+          if [ -e "$RUNNER_TEMP/spot-interrupted" ]; then
+            noticed="$(grep -a -o -m 1 -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z' "$RUNNER_TEMP/spot-interrupted" || true)"
+            echo "- Spot interruption recorded at ${noticed:-an unknown time}; no manifest is written"
+            if grep -qs '^cache-sync: saved the hash database' "$RUNNER_TEMP/save.log"; then
+              echo "- Hash database: saved"
+            else
+              echo "- Hash database: not saved"
+            fi
+          fi
           echo "- Cache write: $CACHE_WRITE; Yocto CDN: $USE_CDN; fetch all sources: $FETCH_ALL; AWS session: $CACHE_SESSION_SECONDS s"
           if [ "${MIRROR_ONLY:-0}" = 1 ]; then
             echo "- Mode: mirror only (T08): fetch sources with only our download mirror allowed; no build"

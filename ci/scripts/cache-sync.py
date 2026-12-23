@@ -19,6 +19,7 @@ Standard library only; run with python3 -I. Exit codes (spec 3.5): 0 success,
 """
 
 import concurrent.futures
+import contextlib
 import datetime
 import errno
 import fcntl
@@ -57,6 +58,13 @@ PROGRESS_STEPS = 100000
 MAX_LISTED_REJECTIONS = 100
 LOG_TAIL = 64 * 1024
 DRAIN_GRACE = 60
+# After a Spot interruption (M6, T6.2): spot-watch.sh records it in this file
+# in RUNNER_TEMP, and the instance has two minutes from the notice.
+SPOT_RECORD = "spot-interrupted"
+SPOT_DRAIN_TIMEOUT = 25  # CACHE_SPOT_DRAIN_TIMEOUT: uploading
+SPOT_DRAIN_WAIT = 5      # for the loop to end after that
+SPOT_SAVE_TIMEOUT = 20   # CACHE_SPOT_SAVE_TIMEOUT
+SPOT_HARD_MARGIN = 10    # then the process ends, whatever it is doing
 # What zstd (1.4.8 on the host, or later) says about input that is not a sound
 # zstd stream. Anything else it says is a failure of this host.
 ZSTD_BAD_DATA = re.compile(
@@ -197,6 +205,53 @@ def read_state(name):
             return f.read().strip()
     except FileNotFoundError:
         return ""
+
+
+class SpotLimit:
+    """The time a step has once the host has recorded a Spot interruption.
+
+    It counts from when this process first sees the record, which may be there
+    from the start or appear while the step runs.
+    """
+
+    def __init__(self, name, default):
+        base = outside_workdir(env("RUNNER_TEMP"), "RUNNER_TEMP")
+        self.record = os.path.join(base, SPOT_RECORD)
+        self.seconds = env_int(name, default, 1, 600)
+        self.until = float("inf")
+
+    def seen(self):
+        if self.until == float("inf") and os.path.lexists(self.record):
+            self.until = time.time() + self.seconds
+        return self.until != float("inf")
+
+    def deadline(self):
+        """When the step must be over: never, without an interruption."""
+        self.seen()
+        return self.until
+
+    def passed(self):
+        return time.time() > self.deadline()
+
+
+@contextlib.contextmanager
+def bounded(limit, what, last=lambda: None):
+    """The last bound: after an interruption, a hang anywhere ends this process."""
+    done = threading.Event()
+
+    def watch():
+        while not done.wait(0.2):
+            if time.time() > limit.deadline() + SPOT_HARD_MARGIN:
+                annotate("error", "%s did not end in its time limit after the "
+                         "Spot interruption" % what)
+                last()
+                os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        yield
+    finally:
+        done.set()
 
 
 def require_cache_write():
@@ -417,7 +472,7 @@ def open_dir(parts, create=False):
     return fd
 
 
-def stage(dir_fd, name, target, cap):
+def stage(dir_fd, name, target, cap, cancelled=lambda: False):
     """Copy dir_fd/name to target. Returns (device, inode, bytes copied)."""
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
@@ -447,6 +502,8 @@ def stage(dir_fd, name, target, cap):
         try:
             with os.fdopen(out_fd, "wb") as out:
                 while True:
+                    if cancelled():
+                        raise AwsError("stopped at the drain deadline")
                     block = source.read(1024 * 1024)
                     if not block:
                         break
@@ -604,7 +661,7 @@ class Uploader:
                     self.reject(key, "its .siginfo was rejected")
                     return True
             try:
-                dev, ino, size = stage(fd, name, target, MAX_OBJECT)
+                dev, ino, size = stage(fd, name, target, MAX_OBJECT, self.aws.cancelled)
             except FileNotFoundError:
                 return True
             except Rejected as e:
@@ -646,20 +703,23 @@ class Uploader:
         return left
 
     def drain(self, deadline):
-        """Upload until nothing is left, or three passes in a row make no progress."""
+        """Upload until nothing is left, or three passes in a row make no progress.
+
+        deadline() is asked each time: an interruption brings it closer.
+        """
         stuck = 0
         while True:
             before = self.uploaded
-            left = self.run_pass(lambda: time.time() > deadline)
+            left = self.run_pass(lambda: time.time() > deadline())
             found = [f for f in self.scan()
                      if (f[1] + "/".join(f[2] + [f[3]])) not in self.rejected]
             if not left and not found:
                 break
             stuck = 0 if self.uploaded > before else stuck + 1
-            if stuck >= 3 or time.time() > deadline:
+            if stuck >= 3 or time.time() > deadline():
                 left = max(left, len(found))
                 break
-            time.sleep(min(2, max(0, deadline - time.time())))
+            time.sleep(min(2, max(0, deadline() - time.time())))
         return {"uploaded": self.uploaded, "bytes": self.bytes,
                 "failed": max(left, len(self.failed)), "rejected": len(self.rejected)}
 
@@ -715,7 +775,7 @@ def cmd_push_loop():
                 time.sleep(0.2)
                 waited += 0.2
         say("draining the outbox")
-        result = uploader.drain(stop_deadline(stop))
+        result = uploader.drain(lambda: stop_deadline(stop))
         write_state("result", json.dumps(result))
     finally:
         if uploader:
@@ -793,23 +853,35 @@ def loop_is_running():
 
 def cmd_drain():
     require_cache_write()
+    spot = SpotLimit("CACHE_SPOT_DRAIN_TIMEOUT", SPOT_DRAIN_TIMEOUT)
     try:
-        return finish_loop()
+        with bounded(spot, "the drain", kill_loop):
+            return finish_loop(spot)
     except BaseException:
         # No process with write credentials may outlive a failed drain.
         kill_loop()
         raise
 
 
-def finish_loop():
+def finish_loop(spot):
     write_state("drain", "failed")
     if not read_state("ready"):
         raise Fatal("the upload loop was never started")
     timeout = env_int("CACHE_DRAIN_TIMEOUT", 1800, 1, 14400)
     died = not loop_is_running() and not read_state("result")
     write_state("stop", str(timeout))
-    deadline = time.time() + timeout + DRAIN_GRACE
-    while loop_is_running() and time.time() < deadline:
+    stop_at = time.time() + timeout
+    wait_until = stop_at + DRAIN_GRACE
+    shortened = False
+    while loop_is_running() and time.time() < wait_until:
+        if not shortened and spot.seen():
+            shortened = True
+            # The loop reads the stop file again, so this also bounds what it
+            # is uploading now.
+            if spot.deadline() < stop_at:
+                stop_at = spot.deadline()
+                write_state("stop", str(max(0, int(stop_at - time.time()))))
+            wait_until = stop_at + SPOT_DRAIN_WAIT
         time.sleep(0.2)
     show_log(os.path.join(state_dir(), "push.log"))
     if loop_is_running():
@@ -821,10 +893,14 @@ def finish_loop():
         aws = Aws()
         uploader = None
         limit = time.time() + timeout
-        aws.cancelled = lambda: time.time() > limit
+
+        def deadline():
+            return min(limit, spot.deadline())
+
+        aws.cancelled = lambda: time.time() > deadline()
         try:
             uploader = Uploader(aws)
-            uploader.drain(limit)
+            uploader.drain(deadline)
         finally:
             if uploader:
                 uploader.close()
@@ -839,6 +915,11 @@ def finish_loop():
         # Failed uploads and the drain limit: the step still fails, but the
         # hash database may be saved (see cmd_save).
         write_state("drain", "incomplete")
+        if spot.seen():
+            # The short limit was expected to cut it off, and this must not
+            # fail a build that had already succeeded.
+            annotate("warning", "Spot interruption: the outbox was not fully uploaded")
+            return 0
         raise Fatal("the outbox was not fully uploaded")
     write_state("drain", "ok")
     return 0
@@ -896,7 +977,7 @@ def sqlite_says_damaged(message):
             or "file is not a database" in message)
 
 
-def check_database(path):
+def check_database(path, cut=lambda: float("inf")):
     """"ok", "corrupt" (the content is damaged) or "error" (could not tell).
 
     Only "corrupt" lets a later save replace the stored database, so anything
@@ -906,7 +987,7 @@ def check_database(path):
     try:
         db = sqlite3.connect(path)
         try:
-            db.set_progress_handler(lambda: time.time() > deadline, PROGRESS_STEPS)
+            db.set_progress_handler(lambda: time.time() > min(deadline, cut()), PROGRESS_STEPS)
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("PRAGMA cell_size_check=ON")
             rows = [str(r[0]) for r in db.execute("PRAGMA integrity_check").fetchall()]
@@ -1040,14 +1121,28 @@ def skip(reason, code):
     return code
 
 
+# What the build step can exit with when an interruption cut it short: bitbake
+# signalled while starting (2), the container stopped by the host (137, 143) or
+# an interrupt that got through to it (130).
+SPOT_EXITS = ("2", "130", "137", "143")
+
+
 def cmd_save(build_exit):
     require_cache_write()
     if not re.fullmatch(r"[0-9]{1,3}", build_exit):
         raise Fatal("usage: hashserv-save <build exit code>", 2)
+    spot = SpotLimit("CACHE_SPOT_SAVE_TIMEOUT", SPOT_SAVE_TIMEOUT)
+    with bounded(spot, "the hash database save"):
+        return save_database(build_exit, spot)
+
+
+def save_database(build_exit, spot):
     rel = release()
     name = bucket()
     parts, base = db_location()
-    if build_exit not in ("0", "1"):
+    interrupted = spot.seen()
+    # After an interruption the integrity check below is what guards the upload.
+    if build_exit not in ("0", "1") and not (interrupted and build_exit in SPOT_EXITS):
         return skip("the build did not stop cleanly (exit %s)" % build_exit, 0)
     if read_state("restore") not in ("ok", "absent", "corrupt"):
         return skip("the restore failed or did not run", 1)
@@ -1098,12 +1193,14 @@ def cmd_save(build_exit):
         # A larger one could not be restored again.
         if os.path.getsize(backup) > MAX_DB:
             return skip("the database is larger than the size cap", 1)
-        if check_database(backup) != "ok":
+        if check_database(backup, spot.deadline) != "ok":
             return skip("the database fails the integrity check", 1)
         packed = os.path.join(work, "db.sqlite.zst")
         subprocess.run(["zstd", "-q", "-o", packed, "--", backup], env=tool_env(),
-                       check=True, timeout=CLI_TIMEOUT)
+                       check=True,
+                       timeout=max(1, min(CLI_TIMEOUT, spot.deadline() - time.time())))
         aws = Aws()
+        aws.cancelled = spot.passed
         aws.run(["s3", "cp", packed,
                  "s3://%s/hashserv/%s/db.sqlite.zst" % (name, rel), "--only-show-errors"])
         say("saved the hash database (%d bytes compressed)" % os.path.getsize(packed))
@@ -1112,6 +1209,8 @@ def cmd_save(build_exit):
         return skip(str(e), 1)
     except OSError as e:
         return skip("a file operation failed (%s)" % errno.errorcode.get(e.errno, "?"), 1)
+    except subprocess.TimeoutExpired:
+        return skip("compressing it took too long", 1)
     finally:
         if aws:
             aws.close()

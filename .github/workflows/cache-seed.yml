@@ -60,6 +60,9 @@ jobs:
     permissions: &permissions
       contents: read
       id-token: write
+    # Spec 3.5. "2" when the action never ran (the checkout failed).
+    outputs: &outputs
+      result: ${{ steps.cache.outputs.result || '2' }}
     env: &env
       CROPS_IMAGE: ${{ vars.CROPS_IMAGE }}
       CI_REGION: ${{ vars.CI_REGION }}
@@ -83,6 +86,10 @@ jobs:
       CACHE_DRAIN_TIMEOUT: "900"
       # The build container's name, so that a later step can stop it.
       CROPS_NAME: ouroboros-build-${{ github.run_id }}-${{ github.run_attempt }}
+      # After a Spot notice (D35): seconds between bitbake's interrupts, and
+      # until the host stops the container.
+      SPOT_GRACE: "15"
+      SPOT_STOP_AFTER: "40"
     steps: &steps
       - name: Check out ouroboros
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,6 +98,7 @@ jobs:
           persist-credentials: false
 
       - name: Build with the cache
+        id: cache
         uses: ./ouroboros/.github/actions/cache-build
         with:
           bucket: ${{ secrets.CI_BUCKET }}
@@ -104,5 +112,6 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 480
     permissions: *permissions
+    outputs: *outputs
     env: *env
     steps: *steps
