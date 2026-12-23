@@ -57,7 +57,7 @@
        {"id": "T5.6", "title": "Cold seed", "status": "done"},
        {"id": "T5.7", "title": "Warm rebuild", "status": "done"},
        {"id": "T5.8", "title": "Verify M5", "status": "done"},
-       {"id": "T5.9", "title": "Mirror shallow git sources", "status": "todo"}
+       {"id": "T5.9", "title": "Mirror shallow git sources", "status": "in_progress"}
      ]},
     {"id": "M6", "title": "Spot resilience", "status": "todo", "tasks": []},
     {"id": "M7", "title": "Cache ops", "status": "todo", "tasks": []},
