@@ -647,8 +647,13 @@ rm -f -- "${tmp:?}/rt/build-logs/"* "${tmp:?}/rt/drain.log" "${tmp:?}/rt/disk-pe
 check "the summary runs with no logs" summary
 printf 'Tasks Summary: Attempted 9 tasks\n' > "$tmp/rt/build-logs/build__ci-logs__fetch.log"
 check "a mirror-only summary runs" summary MIRROR_ONLY=1
-check "it says what the run was" grep -q '^- Mirror only:' "$tmp/summary.md"
+check "it names the mode" grep -q '^- Mode: mirror only' "$tmp/summary.md"
 check "it does not miss a bitbake log" test "$(grep -c -E 'No bitbake log|accounting' "$tmp/summary.md")" = 0
+printf 'Sstate summary: a\r<img src=x>\nTasks Summary: b\r\n' > "$tmp/rt/build-logs/build__ci-logs__bitbake.log"
+cp "$tmp/rt/build-logs/build__ci-logs__bitbake.log" "$tmp/rt/build-logs/build__ci-logs__fetch.log"
+check "the summary runs with carriage returns in the logs" summary
+check "none reaches it" test "$(tr -dc '\r' < "$tmp/summary.md" | wc -c)" = 0
+check "the line stays in the code block" grep -q -x -F '    Sstate summary: a<img src=x>' "$tmp/summary.md"
 
 # ---- check-workflows.sh rules for the dispatch-only files ----------------------
 cases=0
@@ -707,6 +712,15 @@ steps() {
         $'      - run: echo hi\ndefaults:\n  run:\n    shell: bash\n    working-directory: x'
     check "keys after an inline run: are fine" steps 0 \
         $'      - run: echo hi\n        env:\n          A: b\n      - run: echo ho'
+    check "no quoted value going on in a comment-like line" steps 1 \
+        $'      - run: "echo\n          # ${{ inputs.a }}"'
+    check "nor at the indentation of run" steps 1 $'      - run: "echo\n        ${{ inputs.a }}"'
+    check "nor a single-quoted one" steps 1 $'      - run: \'echo\n        ${{ inputs.a }}\''
+    check "nor one ending in an escaped quote" steps 1 $'      - run: "echo \\"\n        x"'
+    check "a quoted run: closed on its line is fine" steps 0 '      - run: "echo \"a\""  # c'
+    check "and a single-quoted one" steps 0 $'      - run: \'echo \'\'a\'\'\''
+    check "no space before the colon of run" steps 1 '      - run : echo hi'
+    check "no ? key" steps 1 $'      - ? run\n        : echo hi'
     check "no double-quoted run key" steps 1 '      - "run": echo ${{ inputs.a }}'
     check "no single-quoted run key" steps 1 $'      - \'run\': |\n          echo ${{ inputs.a }}'
     check "nor behind an anchor" steps 1 '      - &x "run": echo hi'
