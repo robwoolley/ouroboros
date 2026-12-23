@@ -62,7 +62,7 @@
     {"id": "M6", "title": "Spot resilience", "status": "in_progress", "tasks": [
        {"id": "T6.1", "title": "Watcher and clean stop", "status": "in_progress"},
        {"id": "T6.2", "title": "Upload and save after an interruption", "status": "in_progress"},
-       {"id": "T6.3", "title": "Retry on on-demand", "status": "todo"},
+       {"id": "T6.3", "title": "Retry on on-demand", "status": "in_progress"},
        {"id": "T6.4", "title": "FIS experiment", "status": "todo"},
        {"id": "T6.5", "title": "Interruption test", "status": "todo"},
        {"id": "T6.6", "title": "Verify M6", "status": "todo"}
