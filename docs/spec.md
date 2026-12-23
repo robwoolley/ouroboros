@@ -228,7 +228,7 @@ ouroboros/
 | `CI_HASHSERV_DB` | workflow (M4) | under `WORKDIR` | path of the `hashserv.db` that `cache-sync.sh` restores and saves |
 | `CACHE_SESSION_SECONDS`, `CACHE_PUSH_INTERVAL`, `CACHE_DRAIN_TIMEOUT`, `CACHE_PARALLEL` | workflow (M4, optional) | | tune `cache-sync.sh`; defaults in the T4.4 task file |
 | `HASHSERV_URL` | repo variable | `auto` in phase 1 | hash-equivalence server |
-| `SPOT_GRACE` | workflow (M6) | `20` | after the flag, seconds between bitbake's first and second interrupt |
+| `SPOT_GRACE` | workflow (M6) | `15` | after the flag, seconds between bitbake's first and second interrupt |
 | `SPOT_STOP_AFTER` | workflow (M6) | `40` | seconds after the notice before the host stops the container |
 | `FETCH_ALL` | workflow (M5) | `1` in the seed, else `0` | after a successful build, fetch every source the target needs |
 | `MIRROR_ONLY` | `build.yml` (M5) | `0`, or `1` for T08 | fetch every source with only our download mirror; forces `CACHE_WRITE=0` and `USE_CDN=0` |
