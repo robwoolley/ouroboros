@@ -70,7 +70,7 @@ holds the M4 test objects. Deleting them needs Rob's OK at that point.
 | T5.4 Minimal manifest | cache-ops, workflows | done | [T5.4](T5.4-manifest.md) |
 | T5.5 Downloads-mirror test mode | container-build, workflows | done | [T5.5](T5.5-downloads-mirror-mode.md) |
 | T5.6 Cold seed | orchestrator | done | [T5.6](T5.6-cold-seed.md) |
-| T5.7 Warm rebuild | orchestrator | todo | [T5.7](T5.7-warm-rebuild.md) |
+| T5.7 Warm rebuild | orchestrator | done | [T5.7](T5.7-warm-rebuild.md) |
 | T5.8 Verify M5 | verifier | todo | [T5.8](T5.8-verify.md) |
 
 ## Implementation
@@ -79,4 +79,5 @@ T5.1 to T5.5 are merged. Before the seed, short runs on GitHub covered the on-de
 host steps, the seed workflow with its manifest, the mirror-only mode (passing
 and failing) and an OIDC login after 330 minutes; the task files have the
 targets and run numbers. The cold seed (T5.6) passed at the first
-attempt in 2 h 6 min. T5.7 and the gate have not started.
+attempt in 2 h 6 min. The warm rebuild (T5.7) took
+10 minutes with 3 of 4273 sstate tasks missed. The gate has not been run.

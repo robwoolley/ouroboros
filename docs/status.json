@@ -55,7 +55,7 @@
        {"id": "T5.4", "title": "Minimal manifest", "status": "done"},
        {"id": "T5.5", "title": "Downloads-mirror test mode", "status": "done"},
        {"id": "T5.6", "title": "Cold seed", "status": "done"},
-       {"id": "T5.7", "title": "Warm rebuild", "status": "todo"},
+       {"id": "T5.7", "title": "Warm rebuild", "status": "done"},
        {"id": "T5.8", "title": "Verify M5", "status": "todo"}
      ]},
     {"id": "M6", "title": "Spot resilience", "status": "todo", "tasks": []},
