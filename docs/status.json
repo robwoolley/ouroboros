@@ -59,8 +59,8 @@
        {"id": "T5.8", "title": "Verify M5", "status": "done"},
        {"id": "T5.9", "title": "Mirror shallow git sources", "status": "done"}
      ]},
-    {"id": "M6", "title": "Spot resilience", "status": "todo", "tasks": [
-       {"id": "T6.1", "title": "Watcher and clean stop", "status": "todo"},
+    {"id": "M6", "title": "Spot resilience", "status": "in_progress", "tasks": [
+       {"id": "T6.1", "title": "Watcher and clean stop", "status": "in_progress"},
        {"id": "T6.2", "title": "Upload and save after an interruption", "status": "todo"},
        {"id": "T6.3", "title": "Retry on on-demand", "status": "todo"},
        {"id": "T6.4", "title": "FIS experiment", "status": "todo"},
