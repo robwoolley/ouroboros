@@ -1,6 +1,6 @@
 # M6: Spot resilience
 
-Status: todo · Gate: T07
+Status: in progress · Gate: T07
 
 ## Objective
 

@@ -262,7 +262,7 @@ Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
 
 | Item | Values |
 | --- | --- |
-| Build exit codes | 0 success · 1 build failure · 2 config or setup error · 75 Spot interruption |
+| Build exit codes | 0 success · 1 build failure · 2 config or setup error · 75 Spot interruption (decided by the host from its own record, D35) |
 | Runner labels | `ouroboros-spot` (builds) · `ouroboros-ondemand` (seed retries, Spot retries); labels are not an access control (D26) |
 | IAM roles | `ouroboros-ci-read` (same-repo PRs and main: S3 read) · `ouroboros-ci-write` (main and the seed job only: S3 read/write) · `ouroboros-ci-prune` (main only: delete under `sstate/` and `downloads/`) |
 | Resource prefix | `ouroboros-` in the `prod` workspace, `ouroboros-sandbox-` in `sandbox` |
