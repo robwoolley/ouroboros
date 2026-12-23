@@ -72,7 +72,7 @@ holds the M4 test objects. Deleting them needs Rob's OK at that point.
 | T5.6 Cold seed | orchestrator | done | [T5.6](T5.6-cold-seed.md) |
 | T5.7 Warm rebuild | orchestrator | done | [T5.7](T5.7-warm-rebuild.md) |
 | T5.8 Verify M5 | verifier | done | [T5.8](T5.8-verify.md) |
-| T5.9 Mirror shallow git sources | container-build | todo | [T5.9](T5.9-shallow-mirror.md) |
+| T5.9 Mirror shallow git sources | container-build | in progress | [T5.9](T5.9-shallow-mirror.md) |
 
 ## Implementation
 
