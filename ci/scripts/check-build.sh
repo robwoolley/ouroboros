@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check-build.sh - offline tests for build.sh, bb-limit.sh, the environment that
 # crops-run.sh passes to the container, the cache-build action that build.yml and
-# cache-seed.yml run, and the check-workflows.sh rules for them.
+# cache-seed.yml run, sstate-accounting.py, and the check-workflows.sh rules.
 # Stub kas and docker go first on PATH: nothing is built and no container runs.
 # Run: ci/scripts/check-build.sh   Exit 0 all passed, 1 otherwise.
 set -uo pipefail
@@ -39,6 +39,12 @@ case "$1" in
             *--runall=fetch*) rc="${STUB_FETCH_RC:-0}"; hit="${STUB_FETCH_LIMIT:-}" ;;
             *) rc="${STUB_BITBAKE_RC:-0}"; hit="${STUB_LIMIT:-}" ;;
         esac
+        [ -z "${STUB_OUTPUT:-}" ] || echo "$STUB_OUTPUT"
+        # What a mirror-only fetch leaves when uninative came from the mirror.
+        if [ -n "${STUB_UNINATIVE:-}" ]; then
+            mkdir -p "$PWD/build/build/ci-fetch-only/downloads/uninative/abc"
+            : > "$PWD/build/build/ci-fetch-only/downloads/uninative/abc/x.tar.xz"
+        fi
         # What bb-limit.sh does at the deadline.
         [ -z "$hit" ] || : > "$PWD/build/ci-logs/time-limit"
         exit "$rc" ;;
@@ -128,7 +134,7 @@ check "forced to stop and killed is 2" run 2 BUILD_DEADLINE="$later" STUB_LIMIT=
 check "the fetch stopped at the limit is 1" run 1 BUILD_DEADLINE="$later" FETCH_ALL=1 STUB_FETCH_LIMIT=1
 check "an old flag does not fail the next build" run 0
 check "the limit passing as the build succeeds is 1, not 2" \
-    run 1 FETCH_ALL=1 BUILD_DEADLINE="$(($(date +%s) + 2))" STUB_BUILD_SECONDS=3
+    run 1 FETCH_ALL=1 BUILD_DEADLINE="$(($(date +%s) + 8))" STUB_BUILD_SECONDS=9
 check "no fetch pass then" not_logged 'runall'
 check "it is reported in fetch.log" grep -q '^bb-limit: time limit reached' "$work/build/ci-logs/fetch.log"
 check "no fetch with under a minute left" run 1 FETCH_ALL=1 BUILD_DEADLINE="$(($(date +%s) + 30))"
@@ -203,6 +209,102 @@ locked_names() {
 }
 check "the lock holds exactly the eight repositories" locked_names
 
+# ---- build accounting (T5.3) ----------------------------------------------------
+layer="$repo/ci/layers/meta-ros-ci/scripts/sstate-accounting.py"
+tsv="$work/build/ci-logs/sstate-accounting.tsv"
+check "a build passes although the accounting cannot run" run 0
+check "and warns" grep -q -x -F '::warning::sstate accounting failed' "$tmp/out"
+mkdir -p "$work/ouroboros/ci/layers/meta-ros-ci/scripts"
+cp "$layer" "$work/ouroboros/ci/layers/meta-ros-ci/scripts/"
+mkdir -p "$work/cache/sstate/aa" "$work/ci-mirror/sstate"
+: > "$work/cache/sstate/aa/sstate:x.tar.zst"
+printf 'core\n' > "$work/cache/sstate/aa/sstate:x.tar.zst.layer"
+check "a passing build writes the accounting" run 0
+check "with the row" grep -q -x -F "$(printf 'core\t0\t0\t1\t0')" "$tsv"
+rm -f -- "${tsv:?}"
+check "a failed build writes it too" run 1 STUB_BITBAKE_RC=1
+check "with the total" grep -q -x -F "$(printf 'total\t0\t0\t1\t0')" "$tsv"
+check "a build killed by a signal keeps its exit code" run 2 STUB_BITBAKE_RC=137
+check "no accounting after a failed checkout" run 2 STUB_CHECKOUT_RC=1
+check "an earlier build's file is gone then" test ! -e "$tsv"
+
+# The script itself, on a small tree and on what build code could leave there.
+acct="$tmp/acct"
+mkdir -p "$acct/sstate/aa" "$acct/mirror" "$acct/elsewhere"
+object() { : > "$acct/sstate/aa/sstate:$1.tar.zst"; }
+marker() { # marker <object> <format> <args...>
+    local name="$1"
+    shift
+    # shellcheck disable=SC2059  # the format is the point
+    printf "$@" > "$acct/sstate/aa/sstate:$name.tar.zst.layer"
+}
+: > "$acct/mirror/m"
+: > "$acct/elsewhere/o"
+ln -s "$acct/mirror/m" "$acct/sstate/aa/sstate:mirrored.tar.zst"
+ln -s "$acct/elsewhere/o" "$acct/sstate/aa/sstate:other.tar.zst"
+object cdn
+: > "$acct/sstate/aa/sstate:cdn.tar.zst.reused"
+object built
+for name in mirrored other cdn built; do
+    marker "$name" 'core\n'
+done
+accounting() {
+    env -i PATH="$PATH" SSTATE_DIR="$acct/sstate" CI_MIRROR_DIR="$acct/mirror" KAS_WORK_DIR="$acct" \
+        timeout 60 python3 -I "$layer" > "$tmp/out" 2>&1
+}
+row() { grep -q -x -F "$(printf '%s\t%s\t%s\t%s\t%s' "$@")" "$acct/ci-logs/sstate-accounting.tsv"; }
+check "the accounting runs" accounting
+check "the four columns" row core 1 1 1 1
+check "and the total" row total 1 1 1 1
+# Every one of these counts as layer "unknown", and none reaches the file.
+for name in tab control long space link fifo dir utf8 empty; do object "$name"; done
+marker tab 'core\t9\t9\n'
+marker control '\033[31mred\n'
+marker long '%0100000d' 7
+marker space '::error::a b\n'
+printf 'secretlayer\n' > "$acct/elsewhere/name"
+ln -s "$acct/elsewhere/name" "$acct/sstate/aa/sstate:link.tar.zst.layer"
+mkfifo "$acct/sstate/aa/sstate:fifo.tar.zst.layer"
+mkdir "$acct/sstate/aa/sstate:dir.tar.zst.layer"
+marker utf8 '\377\376\n'
+marker empty ''
+check "hostile .layer files do not stop it" accounting
+check "they count as unknown" row unknown 0 0 9 0
+check "the known layer is unchanged" row core 1 1 1 1
+check "only the header and three rows are written" \
+    test "$(wc -l < "$acct/ci-logs/sstate-accounting.tsv")" = 4
+check "the symlinked name is not read" test -z "$(grep secretlayer "$acct/ci-logs/sstate-accounting.tsv")"
+rm -rf -- "${acct:?}/sstate"
+check "no SSTATE_DIR is a setup error" test "$(accounting; echo $?)" = 2
+
+# ---- the downloads-mirror test mode (T5.5) --------------------------------------
+only=(MIRROR_ONLY=1 USE_CDN=0 CACHE_WRITE=0 STUB_UNINATIVE=1)
+fetch_dir="$work/build/build/ci-fetch-only"
+mkdir -p "$fetch_dir/downloads"
+: > "$fetch_dir/downloads/stale"
+rm -f -- "${tsv:?}"
+check "a mirror-only fetch passes" run 0 "${only[@]}"
+check "with the offline fragment last" logged \
+    'mirrors.yml:ouroboros/ci/kas/fetch-mirror-only.yml -c bitbake -k --runall=fetch zlib-native$'
+check "without the CDN" not_logged 'mirror-cdn.yml'
+check "without cache writes" not_logged 'cache-write.yml'
+check "bitbake runs once" test "$(grep -c -e ' -c bitbake' "$tmp/kas.log")" = 1
+check "the fetch directory of an earlier run is removed" test ! -e "$fetch_dir/downloads/stale"
+check "no accounting" test ! -e "$tsv"
+check "a failed mirror-only fetch is 1" run 1 "${only[@]}" STUB_FETCH_RC=1
+check "a killed one is 2" run 2 "${only[@]}" STUB_FETCH_RC=137
+check "disabled uninative fails a fetch that passed" \
+    run 1 "${only[@]}" 'STUB_OUTPUT=WARNING: Disabling uninative and using mirror'
+check "so does a missing uninative tarball" run 1 MIRROR_ONLY=1 USE_CDN=0
+later=$(($(date +%s) + 3600))
+check "a mirror-only fetch runs under the time limit" run 0 "${only[@]}" BUILD_DEADLINE="$later"
+check "with bb-limit.sh" logged 'bb-limit.sh .* -k --runall=fetch zlib-native$'
+check "stopped at the limit is 1" run 1 "${only[@]}" BUILD_DEADLINE="$later" STUB_FETCH_LIMIT=1
+for bad in CACHE_WRITE=1 USE_CDN=1 FETCH_ALL=1 TARGET=zlib-native:do_fetch MIRROR_ONLY=2; do
+    check "mirror-only rejects $bad" run 2 "${only[@]}" "$bad"
+    check "no kas run for mirror-only $bad" no_kas
+done
+
 # ---- dry-run.sh and the lock ---------------------------------------------------
 frag="$work/ouroboros/ci/kas/generated-meta-ros-ref.yml"
 dry() { # dry <VAR=value...>
@@ -235,7 +337,7 @@ check "a failed kas dump is 2" dry_fails 2 STUB_DUMP_RC=1
 
 # ---- crops-run.sh pass-through -----------------------------------------------
 pass=(CACHE_WRITE USE_CDN CI_MIRROR_DIR CI_OUTBOX_DIR AWS_REGION AWS_DEFAULT_REGION TARGET
-    KAS_WORK_DIR KAS_MACHINE FETCH_ALL BUILD_DEADLINE BUILD_STOP_GRACE)
+    KAS_WORK_DIR KAS_MACHINE FETCH_ALL BUILD_DEADLINE BUILD_STOP_GRACE MIRROR_ONLY)
 deny=(AWS_ROLE_READ AWS_ROLE_WRITE AWS_ROLE_ARN AWS_PROFILE AWS_SESSION_TOKEN AWS_ACCESS_KEY_ID
     AWS_SECRET_ACCESS_KEY AWS_WEB_IDENTITY_TOKEN_FILE CI_BUCKET CI_REGION CI_HASHSERV_DB
     ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN GITHUB_TOKEN)
@@ -303,6 +405,13 @@ done
 seed_yml="$repo/.github/workflows/cache-seed.yml"
 check "the seed writes the cache" grep -q -x -F '      CACHE_WRITE: "1"' "$seed_yml"
 check "the seed fetches every source" grep -q -x -F '      FETCH_ALL: "1"' "$seed_yml"
+build_yml="$repo/.github/workflows/build.yml"
+# shellcheck disable=SC2016  # literal workflow expressions
+for line in "MIRROR_ONLY: \${{ inputs.mirror_only && '1' || '0' }}" \
+    "CACHE_WRITE: \${{ inputs.cache_write && !inputs.mirror_only && '1' || '0' }}" \
+    "USE_CDN: \${{ inputs.use_cdn && !inputs.mirror_only && '1' || '0' }}"; do
+    check "build.yml sets $line" grep -q -x -F "      $line" "$build_yml"
+done
 no_static_credentials() { ! grep -q 'uses:.*configure-aws-credentials' "$action"; }
 check "no configure-aws-credentials in the action" no_static_credentials
 
@@ -340,6 +449,11 @@ for bad in KAS_DISTRO=x KAS_TARGET=x KAS_MACHINE=other META_ROS_URL=x META_ROS_R
     check "the host check rejects $bad" hostcheck 2 "$bad"
 done
 check "a reading run may set other KAS_ names" hostcheck 0 CACHE_WRITE=0 KAS_DISTRO=x
+only=(MIRROR_ONLY=1 CACHE_WRITE=0 USE_CDN=0)
+check "the host check passes a mirror-only run" hostcheck 0 "${only[@]}"
+for bad in CACHE_WRITE=1 USE_CDN=1 FETCH_ALL=1 TARGET=a:do_fetch MIRROR_ONLY=yes; do
+    check "the host check rejects mirror-only $bad" hostcheck 2 "${only[@]}" "$bad"
+done
 
 mkdir -p "$tmp/ws/ouroboros/ci/scripts"
 cat > "$tmp/ws/ouroboros/ci/scripts/crops-run.sh" <<'STUB'
@@ -356,7 +470,7 @@ check "the pull step was found" test -s "$tmp/pull.sh"
 pull_step() {
     local rc=0
     printf '#!/bin/sh\necho "$*" > "%s"\n%s\n' "$tmp/pull.args" "$2" > "$tmp/bin/docker"
-    env -i PATH="$tmp/bin:$PATH" CROPS_IMAGE=stub@sha256:0 IMAGE_PULL_TIMEOUT=1 \
+    env -i PATH="$tmp/bin:$PATH" CROPS_IMAGE=stub@sha256:0 IMAGE_PULL_TIMEOUT=1 GITHUB_OUTPUT="$tmp/output" \
         bash --noprofile --norc -eo pipefail "$tmp/pull.sh" > /dev/null 2>&1 || rc=$?
     [[ "$rc" == "$1" ]]
 }
@@ -392,6 +506,15 @@ for codes in "0 0" "1 1" "125 2" "137 137"; do
     check "the stop token stays out of the container after exit $container_rc" token_private
 done
 check "the container gets the deadline" grep -q '^BUILD_DEADLINE=[0-9]*$' "$tmp/container.env"
+# The peak disk use: a df that reports more, then less.
+# shellcheck disable=SC2016  # expanded by the stub
+printf '%s\n' '#!/bin/sh' 'echo "Used Size"' \
+    'if [ -e "$0.second" ]; then echo "100 900"; else : > "$0.second"; echo "500 900"; fi' > "$tmp/bin/df"
+check "a build with disk sampling passes" build_step 0 0 0 STUB_SECONDS=3 DISK_SAMPLE_SECONDS=1 WORKDIR="$tmp"
+check "the highest sample is kept" test "$(cat "$tmp/disk-peak")" = '500 900'
+printf '#!/bin/sh\n' > "$tmp/bin/df"
+check "a build passes when df says nothing" build_step 0 0
+check "and leaves no old figure" test ! -e "$tmp/disk-peak"
 check "no backstop inside the limit" test ! -e "$tmp/backstop.log"
 # A container still running after the deadline, the grace and the margin: the
 # host stops it, and its exit code, whatever it is, does not count as clean.
@@ -429,6 +552,34 @@ check "that container, by name, is stopped" docker_stopped
 check "only that name is looked for" grep -q -x -F 'ps --quiet --filter name=^ouroboros-build-1-1$' "$tmp/docker.log"
 check "stop step fails if it stays up" stop_step 1 1 STUB_STUCK=1
 line_of() { grep -n -x -F -e "    - name: $1" "$action" | cut -d: -f1; }
+step "Upload what is left" > "$tmp/drain.sh"
+for name in cache-sync write-manifest; do
+    # shellcheck disable=SC2016  # expanded by the stub
+    printf '#!/bin/sh\necho "$*" > "%s"\necho "cache-sync: uploaded 3 files, 9 bytes; 0 failed, 0 rejected"\nexit "${STUB_RC:-0}"\n' \
+        "$tmp/$name.args" > "$tmp/ws/ouroboros/ci/scripts/$name.sh"
+    chmod +x "$tmp/ws/ouroboros/ci/scripts/$name.sh"
+done
+drain_step() { # drain_step <drain exit>: the step exits with it and records the time
+    local rc=0
+    : > "$tmp/output"
+    env -i PATH="$PATH" GITHUB_WORKSPACE="$tmp/ws" GITHUB_OUTPUT="$tmp/output" RUNNER_TEMP="$tmp" \
+        STUB_RC="$1" bash --noprofile --norc -eo pipefail "$tmp/drain.sh" > /dev/null 2>&1 || rc=$?
+    [[ "$rc" == "$1" ]] && grep -q -x 'seconds=[0-9]*' "$tmp/output" &&
+        grep -q '^cache-sync: uploaded 3 files' "$tmp/drain.log"
+}
+check "the drain step passes and is timed" drain_step 0
+check "a failed drain still fails, and is timed" drain_step 1
+step "Write the manifest" > "$tmp/manifest.sh"
+check "the manifest step was found" test -s "$tmp/manifest.sh"
+env -i PATH="$PATH" GITHUB_WORKSPACE="$tmp/ws" BUILD_RC=0 \
+    bash --noprofile --norc -eo pipefail "$tmp/manifest.sh" > /dev/null 2>&1
+check "it passes the build's exit code on" test "$(cat "$tmp/write-manifest.args")" = 0
+# No status function, so it also needs every earlier step to have passed.
+check "the manifest only after a successful writing build" grep -q -x -F \
+    "      if: env.CACHE_WRITE == '1' && steps.build.outputs.rc == '0'" "$action"
+check "the manifest comes after the database save" \
+    test "$(line_of "Save the hash database")" -lt "$(line_of "Write the manifest")"
+check "and before the logs" test "$(line_of "Write the manifest")" -lt "$(line_of "Collect logs")"
 check "the image is pulled before the build" \
     test "$(line_of "Pull the build image")" -lt "$(line_of "Build")"
 check "the container is stopped before the drain" \
@@ -444,7 +595,7 @@ summary() {
     rm -f -- "${tmp:?}/summary.md"
     env -i PATH="$PATH" RUNNER_TEMP="$tmp/rt" GITHUB_STEP_SUMMARY="$tmp/summary.md" TARGET=ros-image-core \
         CACHE_WRITE=1 USE_CDN=1 FETCH_ALL=1 CACHE_SESSION_SECONDS=3600 CROPS_IMAGE=stub@sha256:0 \
-        ACTION_STATUS=failure BUILD_RC=1 \
+        ACTION_STATUS=failure BUILD_RC=1 "$@" \
         bash --noprofile --norc -eo pipefail "$tmp/summary.sh"
 }
 check "the summary step runs" summary
@@ -452,8 +603,52 @@ for line in '- Result: failure (build exit code: 1, 0 s)' '- Stopped at the time
     '    Sstate summary: Wanted 8 Local 0' 'Fetching all sources:' '    Tasks Summary: Attempted 4 tasks'; do
     check "the summary shows: $line" grep -q -x -F -e "$line" "$tmp/summary.md"
 done
-rm -f -- "${tmp:?}/rt/build-logs/"*
+check "no accounting is said when there is none" grep -q -x -F 'No sstate accounting.' "$tmp/summary.md"
+
+# The accounting file is written where build code can write.
+acct_log="$tmp/rt/build-logs/build__ci-logs__sstate-accounting.tsv"
+{
+    printf 'layer\tmirror\tcdn\tbuilt\tother\n'
+    printf 'core\t1\t22\t333\t0\n'
+    printf '<img src=x>\t1\t1\t1\t1\n'
+    printf '[link](http://x)\t1\t1\t1\t1\n'
+    printf 'a b\t1\t1\t1\t1\n'
+    printf 'bad\t1\t1\t1\n'
+    printf 'bad\t1\t1\t1\t12345678\n'
+    printf 'bad\t1\t1\t1\t1\textra\n'
+    printf '# heading\n'
+    printf '%065d\t1\t1\t1\t1\n' 0
+    printf 'bad\t1\t1\t1\t1\033[0m\n'
+    printf 'total\t1\t22\t333\t0\n'
+} > "$acct_log"
+printf 'cache-sync: uploaded 5 files, 7 bytes; 0 failed, 0 rejected\n  | ::warning::x\n' > "$tmp/rt/drain.log"
+echo '1073741824 10737418240' > "$tmp/rt/disk-peak"
+check "the summary with accounting runs" summary JOB_STARTED="$(date +%s)" IMAGE_SECONDS=42 DRAIN_SECONDS=7
+shows() { grep -q -x -F -e "$1" "$tmp/summary.md"; }
+table() { printf '    %-32s %8s %8s %8s %8s' "$@"; }
+check "the header row" shows "$(table layer mirror cdn built other)"
+check "a layer row" shows "$(table core 1 22 333 0)"
+check "the total row" shows "$(table total 1 22 333 0)"
+check "nothing else from the file" test "$(grep -c -E 'img|link|bad|heading|a b|00000' "$tmp/summary.md")" = 0
+check "the image pull time" shows '- Image pull: 42 s'
+check "the drain time" shows '- Upload left over after the build: 7 s'
+check "the upload totals" shows '    cache-sync: uploaded 5 files, 7 bytes; 0 failed, 0 rejected'
+check "the peak disk use" shows \
+    '- Peak use of the build disk: 1.0 GiB of 10.0 GiB (sampled during the build step)'
+check "the time so far" grep -q '^- Time from the first step: [0-9]* s$' "$tmp/summary.md"
+for _ in $(seq 500); do printf 'l\t1\t1\t1\t1\n'; done > "$acct_log"
+check "a long file is cut" summary
+check "to 100 rows" test "$(grep -c '^    l ' "$tmp/summary.md")" = 100
+head -c 1000000 /dev/zero | tr '\0' x > "$acct_log"
+check "a huge line is dropped" summary
+check "and not shown" test "$(wc -c < "$tmp/summary.md")" -lt 5000
+
+rm -f -- "${tmp:?}/rt/build-logs/"* "${tmp:?}/rt/drain.log" "${tmp:?}/rt/disk-peak"
 check "the summary runs with no logs" summary
+printf 'Tasks Summary: Attempted 9 tasks\n' > "$tmp/rt/build-logs/build__ci-logs__fetch.log"
+check "a mirror-only summary runs" summary MIRROR_ONLY=1
+check "it says what the run was" grep -q '^- Mirror only:' "$tmp/summary.md"
+check "it does not miss a bitbake log" test "$(grep -c -E 'No bitbake log|accounting' "$tmp/summary.md")" = 0
 
 # ---- check-workflows.sh rules for the dispatch-only files ----------------------
 cases=0
@@ -496,6 +691,28 @@ steps() {
     check "no alias as run" steps 1 $'      - env:\n          A: &x |\n            ${{ inputs.a }}\n        run: *x'
     check "a clean anchored run passes" steps 0 $'      - run: &x |\n          echo hi'
     check "an anchored env block is still exempt" steps 0 $'      - env: &e\n          A: |\n            ${{ inputs.a }}\n        run: echo hi'
+}
+# A run: value on a following line, and quoted keys.
+# shellcheck disable=SC2016  # literal workflow expressions
+{
+    check "no plain scalar after an empty run:" steps 1 $'      - run:\n          echo ${{ inputs.a }}'
+    check "nor without an expression" steps 1 $'      - run:\n          echo hi'
+    check "nor after a comment line" steps 1 $'      - run: # c\n          # d\n\n          echo ${{ inputs.a }}'
+    check "nor a quoted one" steps 1 $'      - run:\n          "echo ${{ inputs.a }}"'
+    check "nor a block marker on the next line" steps 1 $'      - run:\n          |\n          echo hi'
+    check "nor after a step name" steps 1 $'      - name: n\n        run:\n          echo ${{ inputs.a }}'
+    check "no inline value that goes on" steps 1 $'      - run: echo\n          ${{ inputs.a }}'
+    check "nor a quoted one that goes on" steps 1 $'      - run: "echo\n          ${{ inputs.a }}"'
+    check "defaults may have a run: mapping" steps 0 \
+        $'      - run: echo hi\ndefaults:\n  run:\n    shell: bash\n    working-directory: x'
+    check "keys after an inline run: are fine" steps 0 \
+        $'      - run: echo hi\n        env:\n          A: b\n      - run: echo ho'
+    check "no double-quoted run key" steps 1 '      - "run": echo ${{ inputs.a }}'
+    check "no single-quoted run key" steps 1 $'      - \'run\': |\n          echo ${{ inputs.a }}'
+    check "nor behind an anchor" steps 1 '      - &x "run": echo hi'
+    check "no quoted key with an escape" steps 1 '      - "r\x75n": echo hi'
+    check "a quoted value with a colon is fine" steps 0 $'      - env:\n          A: "b: c"\n        run: echo hi'
+    check "a quoted list item is fine" steps 0 $'      - with:\n          a:\n            - "b: c"\n        run: echo hi'
 }
 pin=0123456789012345678901234567890123456789
 check "an anchored unpinned uses is caught" steps 1 '      - uses: &x a/b@main'

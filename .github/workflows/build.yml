@@ -4,6 +4,9 @@
 # Dispatch only, from main only (no CI role accepts a branch), and it starts a
 # Spot instance (costs money). Pushes and pull requests come in M5.
 #   gh workflow run build.yml --ref main -f target=zlib-native -f cache_write=true
+# Downloads-mirror test (T08): fetch every source of the target with only our
+# download mirror. It turns cache_write and use_cdn off, whatever they are set to.
+#   gh workflow run build.yml --ref main -f target=ros-image-core -f mirror_only=true
 # The file name is fixed: the write role's trust policy names build.yml.
 #
 # The host steps are in .github/actions/cache-build, shared with
@@ -29,6 +32,10 @@ on:
         description: "read the Yocto sstate CDN"
         type: boolean
         default: true
+      mirror_only:
+        description: "T08: only fetch the target's sources, from our download mirror alone"
+        type: boolean
+        default: false
       session_seconds:
         description: "AWS session length for the cache steps (900 tests renewal)"
         type: choice
@@ -74,8 +81,9 @@ jobs:
       YOCTO_RELEASE: wrynose
       KAS_MACHINE: qemux86-64
       TARGET: ${{ inputs.target }}
-      CACHE_WRITE: ${{ inputs.cache_write && '1' || '0' }}
-      USE_CDN: ${{ inputs.use_cdn && '1' || '0' }}
+      MIRROR_ONLY: ${{ inputs.mirror_only && '1' || '0' }}
+      CACHE_WRITE: ${{ inputs.cache_write && !inputs.mirror_only && '1' || '0' }}
+      USE_CDN: ${{ inputs.use_cdn && !inputs.mirror_only && '1' || '0' }}
       CACHE_SESSION_SECONDS: ${{ inputs.session_seconds }}
       FETCH_ALL: "0"
       # Seconds from the start: bitbake is asked to stop, then gets the grace

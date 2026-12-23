@@ -7,7 +7,9 @@
 # the job's env: CROPS_IMAGE, CI_REGION, WORKDIR, KAS_WORK_DIR, CI_MIRROR_DIR,
 # CI_OUTBOX_DIR, CI_HASHSERV_DB, ROS_DISTRO, YOCTO_RELEASE, KAS_MACHINE, TARGET,
 # CACHE_WRITE, USE_CDN, FETCH_ALL, BUILD_LIMIT_SECONDS, BUILD_STOP_GRACE,
-# CACHE_SESSION_SECONDS, CACHE_DRAIN_TIMEOUT and CROPS_NAME.
+# CACHE_SESSION_SECONDS, CACHE_DRAIN_TIMEOUT and CROPS_NAME. MIRROR_ONLY=1
+# (T5.5, build.yml only; unset means 0) turns the build into a fetch of every
+# source with only our download mirror, and needs CACHE_WRITE=0 and USE_CDN=0.
 #
 # Time limits: a composite step cannot set timeout-minutes, so the build is
 # limited inside its step. BUILD_LIMIT_SECONDS after the first step bitbake is
@@ -51,6 +53,13 @@ runs:
         [[ "$CACHE_WRITE" =~ ^[01]$ ]] || die "CACHE_WRITE must be 0 or 1."
         [[ "$USE_CDN" =~ ^[01]$ ]] || die "USE_CDN must be 0 or 1."
         [[ "$FETCH_ALL" =~ ^[01]$ ]] || die "FETCH_ALL must be 0 or 1."
+        [[ "${MIRROR_ONLY:-0}" =~ ^[01]$ ]] || die "MIRROR_ONLY must be 0 or 1."
+        if [ "${MIRROR_ONLY:-0}" = 1 ]; then
+          [ "$CACHE_WRITE" = 0 ] || die "mirror_only cannot write the cache."
+          [ "$USE_CDN" = 0 ] || die "mirror_only cannot use the Yocto CDN."
+          [ "$FETCH_ALL" = 0 ] || die "mirror_only cannot be combined with FETCH_ALL."
+          [[ "$TARGET" != *:* ]] || die "mirror_only needs a target with no :do_task suffix."
+        fi
         [[ "$BUILD_LIMIT_SECONDS" =~ ^[1-9][0-9]{0,5}$ ]] || die "BUILD_LIMIT_SECONDS must be a number of seconds."
         [[ "$BUILD_STOP_GRACE" =~ ^[0-9]{1,5}$ ]] || die "BUILD_STOP_GRACE must be a number of seconds."
         [[ "$CACHE_SESSION_SECONDS" =~ ^(900|3600)$ ]] || die "session_seconds must be 900 or 3600."
@@ -83,14 +92,17 @@ runs:
         cp -a "$GITHUB_WORKSPACE/ouroboros" "$WORKDIR/ouroboros"
 
     - name: Pull the build image
+      id: image
       # Before the build, under a limit: "docker stop" cannot end a pull that
       # "docker run" is doing, as there is no container yet.
       shell: bash
       run: |
+        start="$(date +%s)"
         if ! timeout --kill-after=30 "${IMAGE_PULL_TIMEOUT:-900}" docker pull --quiet "$CROPS_IMAGE"; then
           echo "::error::Could not pull the build image in time."
           exit 2
         fi
+        echo "seconds=$(($(date +%s) - start))" >> "$GITHUB_OUTPUT"
 
     - name: Copy the cache in
       shell: bash
@@ -141,12 +153,28 @@ runs:
           while :; do docker stop --time 60 "$CROPS_NAME" || true; sleep 30; done
         ) > /dev/null 2>&1 &
         watchdog=$!
+        # The most that was used on the build disk, sampled, for the summary
+        # (T5.3). Kept in RUNNER_TEMP, which the container cannot reach.
+        peak_file="${RUNNER_TEMP:?}/disk-peak"
+        rm -f -- "$peak_file"
+        (
+          peak=0
+          while :; do
+            read -r used size < <(df --block-size=1 --output=used,size "$WORKDIR" | tail -n 1) || true
+            if [[ "$used $size" =~ ^[0-9]+\ [0-9]+$ ]] && ((used > peak)); then
+              peak="$used"
+              echo "$used $size" > "$peak_file"
+            fi
+            sleep "${DISK_SAMPLE_SECONDS:-15}"
+          done
+        ) > /dev/null 2>&1 &
+        sampler=$!
         # The build's output is untrusted: stop the runner from acting on
         # workflow commands in it. The token is a plain shell variable, so
         # the container never gets it. The trap resumes if this step is
         # stopped; the newline ends any unfinished line of output first.
         read -r token < /proc/sys/kernel/random/uuid
-        resume() { printf '\n::%s::\n' "$token"; kill "$watchdog" 2>/dev/null || true; }
+        resume() { printf '\n::%s::\n' "$token"; kill "$watchdog" "$sampler" 2>/dev/null || true; }
         trap resume EXIT
         echo "::stop-commands::$token"
         "$GITHUB_WORKSPACE/ouroboros/ci/scripts/crops-run.sh" ouroboros/ci/scripts/build.sh || rc=$?
@@ -186,13 +214,18 @@ runs:
         fi
 
     - name: Upload what is left
+      id: drain
       if: always() && env.CACHE_WRITE == '1' && steps.push.outcome == 'success'
       shell: bash
       env:
         CI_BUCKET: ${{ inputs.bucket }}
         AWS_ROLE_WRITE: ${{ inputs.write-role }}
       run: |
-        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" drain
+        start="$(date +%s)"
+        rc=0
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" drain | tee "$RUNNER_TEMP/drain.log" || rc=$?
+        echo "seconds=$(($(date +%s) - start))" >> "$GITHUB_OUTPUT"
+        exit "$rc"
 
     - name: Save the hash database
       id: save
@@ -213,6 +246,21 @@ runs:
           exit 1
         fi
 
+    - name: Write the manifest
+      # Which sstate objects this build used, for the pruner (T5.4). After the
+      # container has been stopped, and only for a successful writing build.
+      # With no status function in "if", it is also skipped when an earlier
+      # step failed, such as an incomplete upload.
+      id: manifest
+      if: env.CACHE_WRITE == '1' && steps.build.outputs.rc == '0'
+      shell: bash
+      env:
+        BUILD_RC: ${{ steps.build.outputs.rc }}
+        CI_BUCKET: ${{ inputs.bucket }}
+        AWS_ROLE_WRITE: ${{ inputs.write-role }}
+      run: |
+        "$GITHUB_WORKSPACE/ouroboros/ci/scripts/write-manifest.sh" "$BUILD_RC"
+
     - name: Collect logs
       # Through cache-sync.sh, which follows no symlink the build may have
       # made. upload-artifact would follow one.
@@ -226,7 +274,8 @@ runs:
           build/ci-logs/bitbake.log \
           build/ci-logs/fetch.log \
           build/ci-logs/local.conf \
-          build/ci-logs/bblayers.conf
+          build/ci-logs/bblayers.conf \
+          build/ci-logs/sstate-accounting.tsv
 
     - name: Upload logs
       if: always() && steps.stage.outcome == 'success'
@@ -244,6 +293,9 @@ runs:
         BUILD_RC: ${{ steps.build.outputs.rc }}
         BUILD_SECONDS: ${{ steps.build.outputs.seconds }}
         SAVE_OUTCOME: ${{ steps.save.outcome }}
+        MANIFEST_OUTCOME: ${{ steps.manifest.outcome }}
+        IMAGE_SECONDS: ${{ steps.image.outputs.seconds }}
+        DRAIN_SECONDS: ${{ steps.drain.outputs.seconds }}
         # job.status is not updated until the whole action has ended.
         ACTION_STATUS: ${{ github.action_status }}
       run: |
@@ -252,6 +304,16 @@ runs:
         fetch="$RUNNER_TEMP/build-logs/build__ci-logs__fetch.log"
         # bitbake puts "Initialising tasks..." in front of the sstate line.
         results() { { grep -oE '(Sstate summary|Tasks Summary):.*' "$1" || true; } | tail -n 5 | cut -c 1-300 | sed 's/^/    /'; }
+        # The accounting file was written where build code can write: only the
+        # header and well-formed rows are shown, and only so many of them.
+        accounting="$RUNNER_TEMP/build-logs/build__ci-logs__sstate-accounting.tsv"
+        rows() {
+          { head -c 65536 "$accounting" | LC_ALL=C grep -a -E \
+              -e $'^layer\tmirror\tcdn\tbuilt\tother$' \
+              -e $'^[A-Za-z0-9._+-]{1,64}(\t[0-9]{1,7}){4}$' || true; } |
+            awk -F '\t' 'NR <= 100 { printf "    %-32s %8s %8s %8s %8s\n", $1, $2, $3, $4, $5 }'
+        }
+        gib() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1073741824 }'; }
         {
           echo "### Build"
           echo
@@ -261,18 +323,39 @@ runs:
           fi
           echo "- Result: $ACTION_STATUS (build exit code: ${BUILD_RC:-none}, ${BUILD_SECONDS:-0} s)"
           echo "- Cache write: $CACHE_WRITE; Yocto CDN: $USE_CDN; fetch all sources: $FETCH_ALL; AWS session: $CACHE_SESSION_SECONDS s"
+          if [ "${MIRROR_ONLY:-0}" = 1 ]; then
+            echo "- Mirror only: sources fetched from our download mirror alone; nothing was built (T08)"
+          fi
+          if [[ "${JOB_STARTED:-}" =~ ^[0-9]+$ ]]; then
+            echo "- Time from the first step: $(($(date +%s) - JOB_STARTED)) s"
+          fi
+          echo "- Image pull: ${IMAGE_SECONDS:-unknown} s"
+          if [ -n "${DRAIN_SECONDS:-}" ]; then
+            echo "- Upload left over after the build: $DRAIN_SECONDS s"
+          fi
+          used='' size=''
+          if [ -f "$RUNNER_TEMP/disk-peak" ]; then
+            read -r used size < "$RUNNER_TEMP/disk-peak" || true
+          fi
+          if [[ "$used $size" =~ ^[0-9]+\ [0-9]+$ ]]; then
+            echo "- Peak use of the build disk: $(gib "$used") GiB of $(gib "$size") GiB (sampled during the build step)"
+          fi
           if grep -qs '^bb-limit: time limit reached' "$log" "$fetch"; then
             echo "- Stopped at the time limit"
           fi
           echo "- Hash database save step: ${SAVE_OUTCOME:-not run}"
+          echo "- Manifest step: ${MANIFEST_OUTCOME:-not run}"
           echo "- Image: \`$CROPS_IMAGE\`"
           echo
           if [ -f "$RUNNER_TEMP/pull.log" ]; then
             grep '^cache-sync: pulled' "$RUNNER_TEMP/pull.log" | sed 's/^/    /' || true
           fi
+          if [ -f "$RUNNER_TEMP/drain.log" ]; then
+            grep -E '^cache-sync: uploaded [0-9]+ files' "$RUNNER_TEMP/drain.log" | sed 's/^/    /' || true
+          fi
           if [ -f "$log" ]; then
             results "$log"
-          else
+          elif [ "${MIRROR_ONLY:-0}" != 1 ] || [ ! -f "$fetch" ]; then
             echo "    No bitbake log: the job stopped before bitbake ran."
           fi
           if [ -f "$fetch" ]; then
@@ -280,5 +363,14 @@ runs:
             echo "Fetching all sources:"
             echo
             results "$fetch"
+          fi
+          if [ -f "$accounting" ]; then
+            echo
+            echo "Sstate by layer, as reported by the build (mirror: our cache; cdn: fetched over http):"
+            echo
+            rows
+          elif [ "${MIRROR_ONLY:-0}" != 1 ] && [ -f "$log" ]; then
+            echo
+            echo "No sstate accounting."
           fi
         } >> "$GITHUB_STEP_SUMMARY"

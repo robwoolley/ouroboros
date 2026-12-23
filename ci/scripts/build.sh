@@ -19,12 +19,18 @@
 #   BUILD_DEADLINE seconds since the epoch; bitbake is stopped cleanly then
 #                  (bb-limit.sh) and the build fails with 1. Unset: no limit.
 #   BUILD_STOP_GRACE  seconds running tasks get after that (default 900)
+#   MIRROR_ONLY    0 (default) or 1: instead of building, fetch the sources of
+#                  everything the target needs with only our download mirror
+#                  (ci/kas/fetch-mirror-only.yml, T5.5). Needs CACHE_WRITE=0,
+#                  USE_CDN=0, FETCH_ALL=0 and a TARGET with no :do_task suffix.
 # The configuration is fixed: META_ROS_URL and META_ROS_REF must be empty, and
 # with CACHE_WRITE=1 no other KAS_* variable may be set.
 #
 # Logs, under fixed names (the host collects them): KAS_WORK_DIR/ci-logs/
 #   kas-checkout.log kas-dump-resolved.yml bitbake.log fetch.log local.conf
-#   bblayers.conf
+#   bblayers.conf sstate-accounting.tsv
+# The last is written after the build's bitbake run, whatever its exit code
+# (T5.3; not with MIRROR_ONLY=1). Build code can write any of them.
 #
 # Exit codes (spec section 3.5): 0 success, 1 build failure, 2 config or setup
 # error. A build stopped by a signal is reported as 2, never as 1, so that the
@@ -37,6 +43,7 @@ TARGET="${TARGET:-zlib-native}"
 FETCH_ALL="${FETCH_ALL:-0}"
 BUILD_DEADLINE="${BUILD_DEADLINE:-}"
 BUILD_STOP_GRACE="${BUILD_STOP_GRACE:-900}"
+MIRROR_ONLY="${MIRROR_ONLY:-0}"
 kas_dir=ouroboros/ci/kas
 
 fail() { echo "::error::build.sh: $2"; exit "$1"; }
@@ -50,6 +57,13 @@ fail() { echo "::error::build.sh: $2"; exit "$1"; }
 # (kas shell -c): bitbake target names only, optionally with a :do_task.
 [[ "$TARGET" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*(:do_[a-z0-9_]+)?$ ]] ||
     fail 2 "TARGET must be a bitbake target name (letters, digits, . _ + -), optionally with a :do_task suffix"
+[[ "$MIRROR_ONLY" =~ ^[01]$ ]] || fail 2 "MIRROR_ONLY must be 0 or 1"
+if [ "$MIRROR_ONLY" = 1 ]; then
+    [ "$CACHE_WRITE" = 0 ] || fail 2 "MIRROR_ONLY=1 needs CACHE_WRITE=0"
+    [ "$USE_CDN" = 0 ] || fail 2 "MIRROR_ONLY=1 needs USE_CDN=0"
+    [ "$FETCH_ALL" = 0 ] || fail 2 "MIRROR_ONLY=1 needs FETCH_ALL=0"
+    [[ "$TARGET" != *:* ]] || fail 2 "MIRROR_ONLY=1 needs a TARGET with no :do_task suffix"
+fi
 
 # Only the pinned configuration is built. What main writes to the cache is
 # read by every later build, so nothing may redirect what a writing build uses.
@@ -89,11 +103,21 @@ LOGDIR="$KAS_WORK_DIR/ci-logs"
 config="$kas_dir/lyrical-wrynose-qemux86-64.yml:$kas_dir/mirrors.yml"
 [ "$USE_CDN" = 1 ] && config+=":$kas_dir/mirror-cdn.yml"
 [ "$CACHE_WRITE" = 1 ] && config+=":$kas_dir/cache-write.yml"
+[ "$MIRROR_ONLY" = 1 ] && config+=":$kas_dir/fetch-mirror-only.yml"
 [ -f "$kas_dir/lyrical-wrynose-qemux86-64.yml" ] || fail 2 "run this from WORKDIR, which holds the ouroboros checkout"
 
 mkdir -p "$KAS_WORK_DIR" "$DL_DIR" "$SSTATE_DIR" "$LOGDIR" || fail 2 "cannot create the build directories"
+accounting="$LOGDIR/sstate-accounting.tsv"
+rm -f -- "$accounting"
 
-echo "target: $TARGET  cache write: $CACHE_WRITE  Yocto CDN: $USE_CDN"
+# The fragment's own DL_DIR and TMPDIR: files or stamps left there would let a
+# fetch pass without the mirror.
+fetch_only="$KAS_WORK_DIR/build/ci-fetch-only"
+if [ "$MIRROR_ONLY" = 1 ]; then
+    rm -rf -- "$fetch_only" || fail 2 "cannot remove $fetch_only"
+fi
+
+echo "target: $TARGET  cache write: $CACHE_WRITE  Yocto CDN: $USE_CDN  mirror only: $MIRROR_ONLY"
 echo "kas configuration: $config"
 
 echo "::group::kas checkout"
@@ -164,7 +188,36 @@ keep_conf() {
 }
 trap keep_conf EXIT
 
+# Where the sstate came from, by layer (T5.3). Before any fetch pass, which may
+# restore more. It never changes the build's exit code; the time limit is for a
+# FIFO or the like that build code left in its way.
+account() {
+    rm -f -- "$accounting"
+    timeout --kill-after=10 300 \
+        python3 -I ouroboros/ci/layers/meta-ros-ci/scripts/sstate-accounting.py ||
+        echo "::warning::sstate accounting failed"
+}
+
+# uninative.bbclass only warns when its tarball is not in the mirror, so a
+# fetch that passed has to be checked for it (T5.5). Both the warning and the
+# tarball in the fresh DL_DIR are looked at.
+uninative_fetched() {
+    ! grep -q 'Disabling uninative' "$LOGDIR/fetch.log" &&
+        compgen -G "$fetch_only/downloads/uninative/*/*" > /dev/null
+}
+
+if [ "$MIRROR_ONLY" = 1 ]; then
+    # -k: report every source that is missing, not only the first.
+    bitbake_step fetch.log -k --runall=fetch "$TARGET"
+    if [ "$rc" = 0 ] && ! uninative_fetched; then
+        fail 1 "uninative was not fetched: its tarball is missing from the download mirror"
+    fi
+    finish "fetching all sources of $TARGET from the download mirror"
+    exit 0
+fi
+
 bitbake_step bitbake.log "$TARGET"
+account
 finish "bitbake $TARGET"
 
 if [ "$FETCH_ALL" = 1 ]; then
