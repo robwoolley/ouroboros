@@ -519,6 +519,62 @@ done
 no_static_credentials() { ! grep -q 'uses:.*configure-aws-credentials' "$action"; }
 check "no configure-aws-credentials in the action" no_static_credentials
 
+# ---- the retry on on-demand (T6.3, D36) ------------------------------------------
+# job <workflow> <id>: that job's lines, without comments and blank lines.
+job() {
+    awk -v want="  $2:" '
+        /^[[:space:]]*(#|$)/ { next }
+        /^[^ ]/ { jobs = ($0 == "jobs:"); found = 0; next }
+        jobs && /^  [^ ]/ { found = ($0 == want); next }
+        found
+    ' "$repo/.github/workflows/$1.yml"
+}
+job_ids() { sed -n '/^jobs:$/,$ s/^  \([A-Za-z0-9_-]*\):$/\1/p' "$repo/.github/workflows/$1.yml" | paste -sd ' '; }
+# has <workflow> <id> <line>: the job has exactly that line.
+has() { job "$1" "$2" | grep -q -x -F -e "$3"; }
+check "build.yml has these jobs only" test "$(job_ids build)" = "build retry"
+check "cache-seed.yml has these jobs only" test "$(job_ids cache-seed)" = "seed seed-spot seed-retry"
+guards="github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main'"
+check "build.yml: the first job runs from main only" has build build "    if: $guards"
+# retry_job <workflow> <retry job> <first job> <timeout>
+retry_job() {
+    local wf="$1" id="$2" first="$3" limit="$4" line
+    local result="needs.$first.outputs.result == '75'"
+    check "$wf: $first runs on Spot" has "$wf" "$first" '    runs-on: ouroboros-spot'
+    for line in "    needs: $first" \
+        "    if: always() && !cancelled() && $guards && $result" \
+        '    runs-on: ouroboros-ondemand' \
+        "      group: \${{ $result && 'cache-wrynose' || format('cache-skipped-{0}-retry', github.run_id) }}" \
+        '      cancel-in-progress: false' \
+        "    timeout-minutes: $limit" \
+        '    permissions: *permissions' '    outputs: *outputs' '    env: *env' '    steps: *steps'; do
+        check "$wf: $id has: $line" has "$wf" "$id" "$line"
+    done
+    # What the aliases stand for, and that the first job runs the same.
+    for line in '    permissions: &permissions' '    outputs: &outputs' '    env: &env' '    steps: &steps'; do
+        check "$wf: the anchor is in the jobs: ${line##* }" test "$(grep -c -x -F -e "$line" "$repo/.github/workflows/$wf.yml")" = 1
+    done
+    check "$wf: $first has the retry's time limit" has "$wf" "$first" "    timeout-minutes: $limit"
+    # One "needs:" in the file, the retry's: nothing follows it, so there is no
+    # third attempt.
+    check "$wf: nothing waits for the retry" test "$(grep -c -E '^ +needs:' "$repo/.github/workflows/$wf.yml")" = 1
+}
+retry_job build retry build 240
+retry_job cache-seed seed-retry seed-spot 480
+check "build.yml: the retry has the same shell" has build retry '    defaults: *defaults'
+# Least privilege: the workflow reads the contents, and the jobs add the token.
+for name in build cache-seed; do
+    yml="$repo/.github/workflows/$name.yml"
+    block() { awk -v head="$1" -v ind="$2" '$0 == head { f = 1; next } f && index($0, ind) != 1 { exit } f' "$yml"; }
+    check "$name.yml: the workflow's permissions" test "$(block 'permissions:' '  ')" = '  contents: read'
+    check "$name.yml: the jobs' permissions" \
+        test "$(block '    permissions: &permissions' '      ')" = $'      contents: read\n      id-token: write'
+    check "$name.yml: no other id-token" test "$(grep -c 'id-token: write' "$yml")" = 1
+    check "$name.yml: no job continues on an error" test -z "$(grep 'continue-on-error' "$yml")"
+done
+# shellcheck disable=SC2016  # literal workflow expression
+check "each job's logs have their own name" grep -q -x -F '        name: build-logs-${{ github.job }}' "$action"
+
 # ---- the action's run: blocks --------------------------------------------------
 # step <name>: print that step's run: block.
 step() {
@@ -712,6 +768,8 @@ for line in '- Result: failure (build exit code: 1, 0 s)' '- Stopped at the time
     '    Sstate summary: Wanted 8 Local 0' 'Fetching all sources:' '    Tasks Summary: Attempted 4 tasks'; do
     check "the summary shows: $line" grep -q -x -F -e "$line" "$tmp/summary.md"
 done
+check "the summary names the job" summary GITHUB_JOB=seed-retry
+check "as the retry" grep -q -x -F -e '- Job: seed-retry' "$tmp/summary.md"
 check "no accounting is said when there is none" grep -q -x -F 'No sstate accounting.' "$tmp/summary.md"
 
 # The accounting file is written where build code can write.

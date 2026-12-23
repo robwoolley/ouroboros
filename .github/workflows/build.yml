@@ -13,6 +13,11 @@
 # cache-seed.yml. The build is asked to stop 180 minutes into the job, so that
 # a slow build still reports its figures (T5.7).
 #
+# A Spot interruption (M6, D36): when the build job's result is 75, the retry
+# job runs the same steps once more, on on-demand (costs money). Nothing else is
+# retried, and nothing retries the retry. The run stays marked as failed, since
+# its first job failed; the retry's own result says how the build ended.
+#
 # Needs the repository secrets AWS_ROLE_READ, AWS_ROLE_WRITE and CI_BUCKET
 # (D22), and the variables CI_REGION and CROPS_IMAGE.
 
@@ -60,17 +65,17 @@ jobs:
       group: ${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || format('cache-skipped-{0}', github.run_id) }}
       cancel-in-progress: false
     timeout-minutes: 240
-    permissions:
+    permissions: &permissions
       contents: read
       id-token: write
     # Spec 3.5. "2" when the action never ran (the checkout failed).
-    outputs:
+    outputs: &outputs
       result: ${{ steps.cache.outputs.result || '2' }}
-    defaults:
+    defaults: &defaults
       run:
         # bash with -eo pipefail.
         shell: bash
-    env:
+    env: &env
       CROPS_IMAGE: ${{ vars.CROPS_IMAGE }}
       CI_REGION: ${{ vars.CI_REGION }}
       # Instance-store disk. Must not contain the checkout in GITHUB_WORKSPACE.
@@ -101,7 +106,7 @@ jobs:
       # until the host stops the container.
       SPOT_GRACE: "15"
       SPOT_STOP_AFTER: "40"
-    steps:
+    steps: &steps
       - name: Check out ouroboros
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,3 +120,21 @@ jobs:
           bucket: ${{ secrets.CI_BUCKET }}
           read-role: ${{ secrets.AWS_ROLE_READ }}
           write-role: ${{ secrets.AWS_ROLE_WRITE }}
+
+  # The same job on on-demand, once, after an interruption (D36). Only a result
+  # of 75 starts it: a lost runner gives no result and is not retried yet.
+  retry:
+    needs: build
+    if: always() && !cancelled() && github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main' && needs.build.outputs.result == '75'
+    runs-on: ouroboros-ondemand
+    # The same queue as above, which build has left by now. A retry that will be
+    # skipped has a group of its own, so that it cannot displace a pending run.
+    concurrency:
+      group: ${{ needs.build.outputs.result == '75' && 'cache-wrynose' || format('cache-skipped-{0}-retry', github.run_id) }}
+      cancel-in-progress: false
+    timeout-minutes: 240
+    permissions: *permissions
+    outputs: *outputs
+    defaults: *defaults
+    env: *env
+    steps: *steps

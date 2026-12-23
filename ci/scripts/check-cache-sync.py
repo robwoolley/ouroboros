@@ -919,7 +919,8 @@ class Interrupted(Base):
             try:
                 with open("/proc/%d/stat" % pid) as f:
                     return f.read().rsplit(")", 1)[1].split()[0] == "Z"
-            except FileNotFoundError:
+            # ProcessLookupError: it went between the open and the read.
+            except (FileNotFoundError, ProcessLookupError):
                 return True
         self.wait_for(gone)
 
