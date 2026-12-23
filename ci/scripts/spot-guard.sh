@@ -7,7 +7,10 @@
 #
 # A job has two minutes after a notice. An image pull or a cache copy takes
 # longer than that, and the job has to end by itself to report 75. The record
-# is RUNNER_TEMP/spot-interrupted, written by spot-watch.sh.
+# is RUNNER_TEMP/spot-interrupted, written by spot-watch.sh. When this script
+# skips or stops a step it makes RUNNER_TEMP/spot-stopped, which says that the
+# notice stopped the job's work (result 75, spec 3.5). A command that fails by
+# itself leaves no such mark, whatever is noticed afterwards.
 #
 # The command runs in a process group of its own, so that its children (an aws
 # sync, say) are stopped with it.
@@ -20,6 +23,7 @@ set -uo pipefail
 record="${RUNNER_TEMP:?RUNNER_TEMP is not set}/spot-interrupted"
 
 interrupted() {
+    : > "$RUNNER_TEMP/spot-stopped"
     echo "::warning::spot-guard: Spot interruption; $1"
     exit 75
 }
