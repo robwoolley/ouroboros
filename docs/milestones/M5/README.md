@@ -10,7 +10,7 @@ setting the first time and hit-rate figures.
 
 The gate is spec section 6: the seed completes and uploads sstate, downloads
 and a manifest (T04); a warm build takes under 60 minutes with under 5% sstate
-misses (T05); oe-core tasks come from the Yocto CDN (T06); and a fetch of
+misses (T05); oe-core objects the Yocto CDN has come from it (T06, D34); and a fetch of
 everything succeeds with only our download mirror (T08).
 
 ## Method
