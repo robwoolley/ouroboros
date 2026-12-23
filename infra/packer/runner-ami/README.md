@@ -75,8 +75,9 @@ fails, which is the signal to bump.
   networking and no TCP socket is exposed. The build fails if anything listens on
   TCP other than sshd, so nothing listens on the bridge gateway; sshd and the SSM
   agent are disabled in the image.
-- **`/opt/ouroboros/spot-watch.d`**: empty, reserved for M6's host-side
-  `spot-watch.sh`.
+- **`/opt/ouroboros/spot-watch.d`**: empty and unused. The job starts
+  `ci/scripts/spot-watch.sh` from its own checkout (D35), so nothing is baked
+  into the image.
 
 ## start-runner (what T3.3 must provide)
 

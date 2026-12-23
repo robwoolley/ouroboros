@@ -43,8 +43,8 @@ are planned and applied only with the maintainer's approval (see `CLAUDE.md`).
   same terms.
 - The build container derives from CROPS images that include GPL-2.0 scripts;
   the image label says so (D14).
-- The Spot-interruption scripts (`bb-spot.sh`, `spot-watch.sh`) were imported
-  from earlier design work, which was also generated with Claude Opus 5.5
-  (`claude-opus-5-5`) (D15).
+- The Spot-interruption scripts (`spot-watch.sh`, and `bb-spot.sh`, removed in
+  M6) were imported from earlier design work, which was also generated with
+  Claude Opus 5.5 (`claude-opus-5-5`) (D15). M6 rewrote `spot-watch.sh`.
 - No generated content is knowingly copied from third-party sources. If you
   find some, open an issue.
