@@ -235,6 +235,40 @@ class SpotLimit:
         return time.time() > self.deadline()
 
 
+def descendants():
+    """PIDs of the live processes below this one."""
+    children = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % name, "rb") as f:
+                state, parent = f.read().rsplit(b")", 1)[1].split()[:2]
+        except (OSError, ValueError, IndexError):
+            continue
+        if state != b"Z":
+            children.setdefault(int(parent), []).append(int(name))
+    found = list(children.get(os.getpid(), []))
+    for pid in found:  # grows while it is walked
+        found.extend(children.get(pid, []))
+    return found
+
+
+def kill_children():
+    """Kill every process below this one: aws has the role's keys."""
+    # Again, for one that another thread started meanwhile.
+    for _ in range(20):
+        found = descendants()
+        if not found:
+            return
+        for pid in found:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        time.sleep(0.05)
+
+
 @contextlib.contextmanager
 def bounded(limit, what, last=lambda: None):
     """The last bound: after an interruption, a hang anywhere ends this process."""
@@ -245,8 +279,11 @@ def bounded(limit, what, last=lambda: None):
             if time.time() > limit.deadline() + SPOT_HARD_MARGIN:
                 annotate("error", "%s did not end in its time limit after the "
                          "Spot interruption" % what)
-                last()
-                os._exit(1)
+                try:
+                    kill_children()
+                    last()
+                finally:
+                    os._exit(1)
 
     threading.Thread(target=watch, daemon=True).start()
     try:
@@ -303,6 +340,10 @@ class AwsError(Exception):
         self.raw = stderr
 
 
+class CutOff(AwsError):
+    """An upload that the time limit stopped, as opposed to one that failed."""
+
+
 class Aws:
     """The aws CLI with credentials from this job's own OIDC exchange.
 
@@ -352,7 +393,7 @@ class Aws:
 
     def _call(self, args, child_env, timeout=CLI_TIMEOUT):
         if self.cancelled():
-            raise AwsError("stopped at the drain deadline")
+            raise CutOff("stopped at the drain deadline")
         try:
             proc = subprocess.Popen(["aws"] + args, env=child_env, cwd=self.home,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -366,9 +407,11 @@ class Aws:
                     out, err = proc.communicate(timeout=0.5)
                     break
                 except subprocess.TimeoutExpired:
-                    if self.cancelled() or time.time() > deadline:
+                    cut = self.cancelled()
+                    if cut or time.time() > deadline:
                         proc.kill()
-                        raise AwsError("the aws command was stopped: out of time") from None
+                        error = CutOff if cut else AwsError
+                        raise error("the aws command was stopped: out of time") from None
         if proc.returncode != 0:
             raise AwsError(err.decode("utf-8", "replace"))
         return out.decode("utf-8", "replace")
@@ -504,7 +547,7 @@ def stage(dir_fd, name, target, cap, cancelled=lambda: False):
             with os.fdopen(out_fd, "wb") as out:
                 while True:
                     if cancelled():
-                        raise AwsError("stopped at the drain deadline")
+                        raise CutOff("stopped at the drain deadline")
                     block = source.read(1024 * 1024)
                     if not block:
                         break
@@ -560,6 +603,7 @@ class Uploader:
         self.lock = threading.Lock()
         self.rejected = set()
         self.failed = set()
+        self.broken = set()  # failed for another reason than the time limit
         self.uploaded = 0
         self.bytes = 0
         self.entries = 0
@@ -675,12 +719,15 @@ class Uploader:
                 self.uploaded += 1
                 self.bytes += size
                 self.failed.discard(key)
+                self.broken.discard(key)
             say("uploaded %s (%d bytes)" % (key, size))
             return True
         except (AwsError, OSError) as e:
             detail = str(e) if isinstance(e, AwsError) else errno.errorcode.get(e.errno, "?")
             with self.lock:
                 self.failed.add(key)
+                if not isinstance(e, CutOff):
+                    self.broken.add(key)
             annotate("warning", "upload of %s failed: %s" % (key, detail))
             return False
         finally:
@@ -722,7 +769,8 @@ class Uploader:
                 break
             time.sleep(min(2, max(0, deadline() - time.time())))
         return {"uploaded": self.uploaded, "bytes": self.bytes,
-                "failed": max(left, len(self.failed)), "rejected": len(self.rejected)}
+                "failed": max(left, len(self.failed)), "rejected": len(self.rejected),
+                "errors": len(self.broken), "cut": time.time() > deadline()}
 
     def close(self):
         shutil.rmtree(self.staging, ignore_errors=True)
@@ -874,12 +922,14 @@ def finish_loop(spot):
     stop_at = time.time() + timeout
     wait_until = stop_at + DRAIN_GRACE
     shortened = False
+    limited = False  # the interruption's limit is the one that applies
     while loop_is_running() and time.time() < wait_until:
         if not shortened and spot.seen():
             shortened = True
             # The loop reads the stop file again, so this also bounds what it
             # is uploading now.
             if spot.deadline() < stop_at:
+                limited = True
                 stop_at = spot.deadline()
                 write_state("stop", str(max(0, int(stop_at - time.time()))))
             wait_until = stop_at + SPOT_DRAIN_WAIT
@@ -916,9 +966,10 @@ def finish_loop(spot):
         # Failed uploads and the drain limit: the step still fails, but the
         # hash database may be saved (see cmd_save).
         write_state("drain", "incomplete")
-        if spot.seen():
+        if limited and result["cut"] and not result["errors"]:
             # The short limit was expected to cut it off, and this must not
-            # fail a build that had already succeeded.
+            # fail a build that had already succeeded. An upload that failed
+            # by itself still does.
             annotate("warning", "Spot interruption: the outbox was not fully uploaded")
             return 0
         raise Fatal("the outbox was not fully uploaded")
