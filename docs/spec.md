@@ -364,7 +364,7 @@ a baseline. Tests are for `ros-image-core` on `qemux86-64` until M8.
 | T03 | Cache isolation | A same-repo PR job with the read role is refused when it writes to the bucket, with `AccessDenied` (and, once an always-on hashserv exists, its hash reports are refused). A fork PR gets no AWS credentials; that cannot be run live, so the verifier checks that the roles' trust policies match nothing but this repository and that the AWS jobs are skipped for forks |
 | T04 | Cold seed | `cache-seed.yml` on an empty bucket completes and uploads sstate, downloads and a manifest |
 | T05 | Warm build | The same commit built after T04 finishes in under 60 min and sstate misses are under 5% of wanted tasks |
-| T06 | Yocto mirror use | In T05's sstate summary, oe-core tasks come from the Yocto CDN, not from S3 |
+| T06 | Yocto mirror use | In T05's build accounting, oe-core objects that the Yocto CDN has come from it, not from S3 (D34) |
 | T07 | Spot interruption | FIS interruption mid-build → exit 75; sstate from finished tasks in S3; retry passes on on-demand |
 | T08 | Downloads mirror | With `BB_NO_NETWORK = "1"` and only the S3 mirror allowed, `bitbake -c fetch` for the image succeeds |
 | T09 | Pruner dry run | Lists only objects no kept manifest references; deletes nothing |
