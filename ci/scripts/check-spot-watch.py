@@ -7,6 +7,7 @@ no Docker, no network. Run with: python3 -I ci/scripts/check-spot-watch.py
 
 import http.server
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -253,12 +254,46 @@ class SpotWatch(unittest.TestCase):
         for name in os.listdir(self.work):
             os.chmod(os.path.join(self.work, name), 0o700)
 
+    def read_only(self, mode, ci_spot):
+        """Build code takes permissions away after the watcher has started."""
+        self.addCleanup(os.chmod, self.work, 0o700)
+        self.start()
+        if ci_spot:
+            os.mkdir(self.spot)
+            os.chmod(self.spot, mode)
+        else:
+            os.chmod(self.work, mode)
+        self.interrupt()
+        self.assert_flag()
+        self.assertNotIn("could not make the flag", read(self.log))
+
+    def test_read_only_ci_spot(self):
+        self.read_only(0o500, True)
+
+    def test_read_only_workdir_without_ci_spot(self):
+        self.read_only(0o500, False)
+
+    def test_closed_workdir(self):
+        self.read_only(0, False)
+
+    def test_stale_flag_in_read_only_directories_is_cleared(self):
+        for name, mode in (("ci-spot", 0o500), ("workdir", 0o500)):
+            with self.subTest(read_only=name):
+                os.makedirs(self.spot, exist_ok=True)
+                write(self.flag, "old")
+                target = self.spot if name == "ci-spot" else self.work
+                os.chmod(self.spot, 0o500)
+                os.chmod(target, mode)
+                self.addCleanup(os.chmod, self.work, 0o700)
+                self.imds.polls = 0
+                self.start()
+                self.assertFalse(os.path.exists(self.flag))
+                self.assertNotIn("could not remove", read(self.log))
+                self.kill()
+
     def test_flag_that_cannot_be_made_still_records_and_stops(self):
         self.start()
-        os.chmod(self.work, 0o500)
-        self.addCleanup(os.chmod, self.work, 0o700)
-        if os.access(self.work, os.W_OK):
-            self.skipTest("running as root")
+        shutil.rmtree(self.work)
         self.interrupt()
         self.assertTrue(os.path.exists(self.record))
         self.assertIn("could not make the flag", read(self.log))

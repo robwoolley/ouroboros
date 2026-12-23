@@ -25,7 +25,9 @@
 #
 # Everything under WORKDIR is writable by build code, at any moment, so the
 # flag is made through directory descriptors and no link below WORKDIR is
-# followed (as in cache-sync.py).
+# followed (as in cache-sync.py). Build code can also take away the owner's
+# permissions on WORKDIR or ci-spot (it runs as the same user), so they are
+# given back first.
 #
 # Exit codes: 0 after a notice has been handled, 2 configuration or setup
 # error.
@@ -67,6 +69,7 @@ flag() {
     WORKDIR="$WORKDIR" python3 -I - "$1" <<'PY'
 import errno
 import os
+import stat
 import sys
 import time
 
@@ -92,9 +95,29 @@ def remove(fd, name):
             aside(fd, name)
 
 
-def flag_dir(work, create):
+def writable(fd):
+    """Give the owner back rwx on an open directory."""
+    mode = stat.S_IMODE(os.fstat(fd).st_mode)
+    if mode & stat.S_IRWXU != stat.S_IRWXU:
+        os.fchmod(fd, mode | stat.S_IRWXU)
+    return fd
+
+
+def open_work():
+    path = os.environ["WORKDIR"]
     try:
-        return os.open(DIR, DIR_FLAGS, dir_fd=work)
+        return os.open(path, DIR_FLAGS)
+    except PermissionError:
+        # Not readable, so there is no descriptor to change. Build code cannot
+        # replace WORKDIR itself (the mount point), so its path is safe here.
+        os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode) | stat.S_IRWXU)
+        return os.open(path, DIR_FLAGS)
+
+
+def flag_dir(work, create):
+    writable(work)
+    try:
+        return writable(os.open(DIR, DIR_FLAGS, dir_fd=work))
     except FileNotFoundError:
         pass
     except OSError as e:
@@ -110,11 +133,11 @@ def flag_dir(work, create):
         os.mkdir(DIR, 0o755, dir_fd=work)
     except FileExistsError:
         pass
-    return os.open(DIR, DIR_FLAGS, dir_fd=work)
+    return writable(os.open(DIR, DIR_FLAGS, dir_fd=work))
 
 
 def main():
-    work = os.open(os.environ["WORKDIR"], DIR_FLAGS)
+    work = open_work()
     if sys.argv[1] == "clear":
         fd = flag_dir(work, False)
         if fd is not None:
