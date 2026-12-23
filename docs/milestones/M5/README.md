@@ -66,7 +66,7 @@ holds the M4 test objects. Deleting them needs Rob's OK at that point.
 | --- | --- | --- | --- |
 | T5.1 Lock every layer | container-build, workflows | done | [T5.1](T5.1-lock-layers.md) |
 | T5.2 Seed workflow and full fetch | workflows | in progress | [T5.2](T5.2-seed-workflow.md) |
-| T5.3 Build accounting in the job summary | workflows, container-build | in progress | [T5.3](T5.3-build-accounting.md) |
+| T5.3 Build accounting in the job summary | workflows, container-build | done | [T5.3](T5.3-build-accounting.md) |
 | T5.4 Minimal manifest | cache-ops, workflows | done | [T5.4](T5.4-manifest.md) |
 | T5.5 Downloads-mirror test mode | container-build, workflows | done | [T5.5](T5.5-downloads-mirror-mode.md) |
 | T5.6 Cold seed | orchestrator | todo | [T5.6](T5.6-cold-seed.md) |

@@ -51,7 +51,7 @@
      "tasks": [
        {"id": "T5.1", "title": "Lock every layer", "status": "done"},
        {"id": "T5.2", "title": "Seed workflow and full fetch", "status": "in_progress"},
-       {"id": "T5.3", "title": "Build accounting in the job summary", "status": "in_progress"},
+       {"id": "T5.3", "title": "Build accounting in the job summary", "status": "done"},
        {"id": "T5.4", "title": "Minimal manifest", "status": "done"},
        {"id": "T5.5", "title": "Downloads-mirror test mode", "status": "done"},
        {"id": "T5.6", "title": "Cold seed", "status": "todo"},
