@@ -1,7 +1,6 @@
 # Downloads-mirror test (M5, T5.5; spec test T08): every source must come from
 # CI_MIRROR_DIR/downloads, with fetching from anywhere else refused. Use after
-# the main config and mirrors.yml, and without mirror-cdn.yml or
-# cache-write.yml:
+# the main config and mirrors.yml, and without mirror-cdn.yml:
 #
 #   kas shell ci/kas/lyrical-wrynose-qemux86-64.yml:ci/kas/mirrors.yml:ci/kas/fetch-mirror-only.yml \
 #       -c "bitbake --runall=fetch ros-image-core"
@@ -10,6 +9,12 @@
 # stamps left by an earlier build would let a fetch pass without the mirror.
 # Remove KAS_WORK_DIR/build/ci-fetch-only before each run.
 #
+# The network limit applies to bitbake's fetchers only. It does not stop a
+# custom do_fetch, Python run at parse time, or the tasks that a fetch depends
+# on from using the network by other means.
+#
+# Nothing is written to the outbox, even if cache-write.yml is also given.
+#
 # A missing uninative tarball is only a warning ("Disabling uninative").
 
 header:
@@ -17,10 +22,14 @@ header:
 
 local_conf_header:
   # kas writes these blocks in the order of their names: this one has to come
-  # after ci-mirrors, whose BB_HASHSERVE_UPSTREAM it replaces.
+  # after ci-mirrors and ci-cache-write, whose settings it replaces.
   ci-offline-fetch: |
     BB_NO_NETWORK = "1"
     BB_FETCH_PREMIRRORONLY = "1"
+    # sstate.bbclass would lift BB_NO_NETWORK for its own fetches if this were 1.
+    SSTATE_MIRROR_ALLOW_NETWORK = "0"
+    UPDATE_SSTATE_MIRROR = "0"
+    UPDATE_DOWNLOADS_MIRROR = "0"
     # Not covered by BB_NO_NETWORK: bitbake would still ask Yocto's server.
     BB_HASHSERVE_UPSTREAM = ""
     DL_DIR = "${TOPDIR}/ci-fetch-only/downloads"

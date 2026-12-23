@@ -22,6 +22,7 @@ ci_accounting.bbclass in the build. Exit codes: 0, or 2 on a setup error.
 import collections
 import os
 import re
+import stat
 import sys
 
 COLUMNS = ("mirror", "cdn", "built", "other")
@@ -36,9 +37,14 @@ def classify(path, mirror):
 
 
 def layer_of(path):
+    marker = path + ".layer"
     try:
-        with open(path + ".layer", errors="replace") as f:
-            name = f.readline().strip()
+        # Build code can write here: do not follow a link or wait on a FIFO,
+        # and read no more than a name can be.
+        if not stat.S_ISREG(os.lstat(marker).st_mode):
+            return "unknown"
+        with open(marker, errors="replace") as f:
+            name = f.read(128).split("\n")[0]
     except OSError:
         return "unknown"
     return name if LAYER_RE.fullmatch(name) else "unknown"
