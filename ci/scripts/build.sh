@@ -19,6 +19,10 @@
 #   BUILD_DEADLINE seconds since the epoch; bitbake is stopped cleanly then
 #                  (bb-limit.sh) and the build fails with 1. Unset: no limit.
 #   BUILD_STOP_GRACE  seconds running tasks get after that (default 900)
+#   SPOT_GRACE     seconds running tasks get once the host has flagged a Spot
+#                  interruption in WORKDIR/ci-spot/interrupted (default 20, D35).
+#                  Once the flag is up no bitbake is started, and a bitbake
+#                  that the flag stopped makes the build fail with 1.
 #   MIRROR_ONLY    0 (default) or 1: instead of building, fetch the sources of
 #                  everything the target needs with only our download mirror
 #                  (ci/kas/fetch-mirror-only.yml, T5.5). Needs CACHE_WRITE=0,
@@ -30,11 +34,13 @@
 #   kas-checkout.log kas-dump-resolved.yml bitbake.log fetch.log local.conf
 #   bblayers.conf sstate-accounting.tsv
 # The last is written after the build's bitbake run, whatever its exit code
-# (T5.3; not with MIRROR_ONLY=1). Build code can write any of them.
+# (T5.3; not with MIRROR_ONLY=1, nor once the Spot flag is up). Build code can
+# write any of them.
 #
 # Exit codes (spec section 3.5): 0 success, 1 build failure, 2 config or setup
 # error. A build stopped by a signal is reported as 2, never as 1, so that the
-# caller does not treat it as a clean stop. 75 (Spot) arrives in M6.
+# caller does not treat it as a clean stop. 75 (Spot) is not returned here: the
+# host decides it from its own record (spec 3.5).
 
 set -uo pipefail
 
@@ -43,6 +49,7 @@ TARGET="${TARGET:-zlib-native}"
 FETCH_ALL="${FETCH_ALL:-0}"
 BUILD_DEADLINE="${BUILD_DEADLINE:-}"
 BUILD_STOP_GRACE="${BUILD_STOP_GRACE:-900}"
+SPOT_GRACE="${SPOT_GRACE:-20}"
 MIRROR_ONLY="${MIRROR_ONLY:-0}"
 kas_dir=ouroboros/ci/kas
 
@@ -53,6 +60,7 @@ fail() { echo "::error::build.sh: $2"; exit "$1"; }
 [[ "$FETCH_ALL" =~ ^[01]$ ]] || fail 2 "FETCH_ALL must be 0 or 1"
 [[ "$BUILD_DEADLINE" =~ ^([0-9]{1,12})?$ ]] || fail 2 "BUILD_DEADLINE must be seconds since the epoch"
 [[ "$BUILD_STOP_GRACE" =~ ^[0-9]{1,5}$ ]] || fail 2 "BUILD_STOP_GRACE must be a number of seconds"
+[[ "$SPOT_GRACE" =~ ^[0-9]{1,3}$ ]] || fail 2 "SPOT_GRACE must be a number of seconds"
 # TARGET comes from a workflow input and ends up inside a shell command
 # (kas shell -c): bitbake target names only, optionally with a :do_task.
 [[ "$TARGET" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*(:do_[a-z0-9_]+)?$ ]] ||
@@ -137,14 +145,20 @@ cat "$LOGDIR/kas-dump-resolved.yml"
 echo "::endgroup::"
 
 limit_flag="$LOGDIR/time-limit"
-rm -f -- "$limit_flag" "$LOGDIR/fetch.log"
+spot_stop="$LOGDIR/spot-stop"
+# Made and removed by the host only (spot-watch.sh).
+spot_flag="$WORKDIR/ci-spot/interrupted"
+rm -f -- "$limit_flag" "$spot_stop" "$LOGDIR/fetch.log"
 
 # bitbake_step <log name> <bitbake args...>: sets rc to bitbake's exit code.
 # kas shell -c, unlike kas build, hands it back.
 bitbake_step() {
     local log="$1" cmd
     shift
-    cmd="bitbake $*"
+    if [ -e "$spot_flag" ]; then
+        echo "bb-limit: Spot interruption; bitbake was not started" | tee "$LOGDIR/$log"
+        fail 1 "bitbake $* was not started: Spot interruption"
+    fi
     if [ -n "$BUILD_DEADLINE" ]; then
         if [ "$log" = fetch.log ]; then
             # The build itself ended cleanly, so this is a build stopped at
@@ -157,9 +171,10 @@ bitbake_step() {
             fi
         fi
         [ "$(date +%s)" -lt "$BUILD_DEADLINE" ] || fail 2 "the time limit passed before bitbake started"
-        cmd="$(printf '%q ' "$WORKDIR/ouroboros/ci/scripts/bb-limit.sh" \
-            "$BUILD_DEADLINE" "$BUILD_STOP_GRACE" "$limit_flag")$*"
     fi
+    cmd="$(printf '%q ' "$WORKDIR/ouroboros/ci/scripts/bb-limit.sh" \
+        "${BUILD_DEADLINE:-0}" "$BUILD_STOP_GRACE" "$limit_flag" \
+        "$spot_flag" "$SPOT_GRACE" "$spot_stop")$*"
     echo "::group::bitbake $*"
     kas shell "$config" -c "$cmd" 2>&1 | tee "$LOGDIR/$log"
     rc="${PIPESTATUS[0]}"
@@ -167,11 +182,15 @@ bitbake_step() {
 }
 
 # finish <what>: end the build according to rc. A build stopped at the time
-# limit is a failed build (1) that ended cleanly, whatever bitbake said.
+# limit or by the Spot flag is a failed build (1) that ended cleanly, whatever
+# bitbake said. A flag that stopped nothing does not change the result.
 finish() {
-    if [ -e "$limit_flag" ]; then
+    local why=""
+    [ ! -e "$spot_stop" ] || why="by the Spot interruption"
+    [ ! -e "$limit_flag" ] || why="at the time limit"
+    if [ -n "$why" ]; then
         case "$rc" in
-            0|1) fail 1 "$1 was stopped at the time limit" ;;
+            0|1) fail 1 "$1 was stopped $why" ;;
         esac
     fi
     case "$rc" in
@@ -193,6 +212,8 @@ trap keep_conf EXIT
 # FIFO or the like that build code left in its way.
 account() {
     rm -f -- "$accounting"
+    # The two minutes after a notice are for the upload and the database.
+    [ ! -e "$spot_flag" ] || return 0
     timeout --kill-after=10 300 \
         python3 -I ouroboros/ci/layers/meta-ros-ci/scripts/sstate-accounting.py ||
         echo "::warning::sstate accounting failed"
