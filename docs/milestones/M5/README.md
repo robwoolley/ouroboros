@@ -71,7 +71,8 @@ holds the M4 test objects. Deleting them needs Rob's OK at that point.
 | T5.5 Downloads-mirror test mode | container-build, workflows | done | [T5.5](T5.5-downloads-mirror-mode.md) |
 | T5.6 Cold seed | orchestrator | done | [T5.6](T5.6-cold-seed.md) |
 | T5.7 Warm rebuild | orchestrator | done | [T5.7](T5.7-warm-rebuild.md) |
-| T5.8 Verify M5 | verifier | todo | [T5.8](T5.8-verify.md) |
+| T5.8 Verify M5 | verifier | done | [T5.8](T5.8-verify.md) |
+| T5.9 Mirror shallow git sources | container-build | todo | [T5.9](T5.9-shallow-mirror.md) |
 
 ## Implementation
 
@@ -80,4 +81,25 @@ host steps, the seed workflow with its manifest, the mirror-only mode (passing
 and failing) and an OIDC login after 330 minutes; the task files have the
 targets and run numbers. The cold seed (T5.6) passed at the first
 attempt in 2 h 6 min. The warm rebuild (T5.7) took
-10 minutes with 3 of 4273 sstate tasks missed. The gate has not been run.
+10 minutes with 3 of 4273 sstate tasks missed. The gate failed on T08; see below.
+
+## Gate result
+
+**FAIL** on 2026-12-23 (verifier, `main` at 504ed5e): T04, T05 and T06 pass,
+T08 fails.
+
+| Test | Result | Evidence |
+| --- | --- | --- |
+| T04 Cold seed | pass | run 51333612842: empty cache, 2 h 6 min; sstate, downloads, hash database and manifest uploaded, 0 failed |
+| T05 Warm build | pass | run 51362835512: 10 min, 3 of 4273 sstate tasks missed |
+| T06 Yocto mirror use (D34) | pass | all 732 `core` objects in our bucket that the warm run could have used were asked of the CDN: 253 are there, 479 are not, matching the accounting (253 from the CDN, 479 from our cache) |
+| T08 Downloads mirror | **fail** | run 51367269019: 5 of 1430 fetch tasks failed with `NetworkAccess` |
+
+- **T08:** the mirror has no `gitshallow_` tarball for `binutils` or `glibc`.
+  Likely cause, from reading the code and not reproduced:
+  `mirror_updates.bbclass` copies only a git source's `fullmirror` tarball, and
+  these recipes use a shallow one (`fullshallow`). Fix: T5.9.
+- T06 was checked after the warm run, and which objects came from our cache is
+  inferred from matching counts.
+- Seen, not a failure: the seed built at least 253 `core` objects that the CDN
+  serves now. Why has not been investigated.
