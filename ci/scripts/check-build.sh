@@ -568,6 +568,9 @@ sleep "${STUB_SECONDS:-0}"
 exit "${STUB_RC:-0}"
 STUB
 chmod +x "$tmp/ws/ouroboros/ci/scripts/crops-run.sh"
+cp "$scripts/spot-guard.sh" "$tmp/ws/ouroboros/ci/scripts/"
+# The steps' RUNNER_TEMP, where no interruption is recorded unless a test does.
+mkdir -p "$tmp/no-notice"
 step "Pull the build image" > "$tmp/pull.sh"
 check "the pull step was found" test -s "$tmp/pull.sh"
 # pull_step <expected exit> <docker stub body>
@@ -575,6 +578,7 @@ pull_step() {
     local rc=0
     printf '#!/bin/sh\necho "$*" > "%s"\n%s\n' "$tmp/pull.args" "$2" > "$tmp/bin/docker"
     env -i PATH="$tmp/bin:$PATH" CROPS_IMAGE=stub@sha256:0 IMAGE_PULL_TIMEOUT=1 GITHUB_OUTPUT="$tmp/output" \
+        GITHUB_WORKSPACE="$tmp/ws" RUNNER_TEMP="$tmp/no-notice" \
         bash --noprofile --norc -eo pipefail "$tmp/pull.sh" > /dev/null 2>&1 || rc=$?
     [[ "$rc" == "$1" ]]
 }
@@ -643,7 +647,8 @@ stop_step() { # stop_step <expected exit> <running: 0|1> <VAR=value...>
     rm -f -- "${tmp:?}/docker.log" "${tmp:?}/docker.log.running"
     [[ "$2" == 0 ]] || touch "$tmp/docker.log.running"
     shift 2
-    env -i PATH="$tmp/bin:$PATH" STUB_LOG="$tmp/docker.log" CROPS_NAME=ouroboros-build-1-1 "$@" \
+    env -i PATH="$tmp/bin:$PATH" STUB_LOG="$tmp/docker.log" CROPS_NAME=ouroboros-build-1-1 \
+        RUNNER_TEMP="$tmp/no-notice" "$@" \
         bash --noprofile --norc -eo pipefail "$tmp/stop.sh" > /dev/null 2>&1 || rc=$?
     [[ "$rc" == "$want" ]]
 }
@@ -675,7 +680,7 @@ check "the drain step passes and is timed" drain_step 0
 check "a failed drain still fails, and is timed" drain_step 1
 step "Write the manifest" > "$tmp/manifest.sh"
 check "the manifest step was found" test -s "$tmp/manifest.sh"
-env -i PATH="$PATH" GITHUB_WORKSPACE="$tmp/ws" BUILD_RC=0 \
+env -i PATH="$PATH" GITHUB_WORKSPACE="$tmp/ws" BUILD_RC=0 RUNNER_TEMP="$tmp/no-notice" \
     bash --noprofile --norc -eo pipefail "$tmp/manifest.sh" > /dev/null 2>&1
 check "it passes the build's exit code on" test "$(cat "$tmp/write-manifest.args")" = 0
 # No status function, so it also needs every earlier step to have passed.
@@ -758,6 +763,225 @@ cp "$tmp/rt/build-logs/build__ci-logs__bitbake.log" "$tmp/rt/build-logs/build__c
 check "the summary runs with carriage returns in the logs" summary
 check "none reaches it" test "$(tr -dc '\r' < "$tmp/summary.md" | wc -c)" = 0
 check "the line stays in the code block" grep -q -x -F '    Sstate summary: a<img src=x>' "$tmp/summary.md"
+
+# ---- a Spot interruption in the action (T6.2) ----------------------------------
+rt="$tmp/spot-rt"
+mkdir -p "$rt"
+record="$rt/spot-interrupted"
+notice() { echo '2026-01-01T00:00:00Z {"action": "terminate"}' > "$record"; }
+no_notice() { rm -f -- "${record:?}"; }
+# Polls for up to 20 s: a limit for a failure, not a timing that must be met.
+eventually() {
+    local _
+    for _ in $(seq 200); do
+        ! "$@" || return 0
+        sleep 0.1
+    done
+    return 1
+}
+group_gone() { ! pgrep -g "$1" > /dev/null; }
+
+# spot-guard.sh. The command has a child of its own, as cache-sync.sh has aws.
+guard_sh="$scripts/spot-guard.sh"
+cat > "$tmp/bin/slow-command" <<'STUB'
+#!/bin/sh
+echo $$ > "$1.pid"
+[ -z "${STUB_IGNORE_TERM:-}" ] || trap '' TERM
+sleep 120 &
+: > "$1.started"
+wait
+STUB
+chmod +x "$tmp/bin/slow-command"
+guarded() { # guarded <expected exit> <command...>
+    local want="$1" rc=0
+    shift
+    env -i PATH="$tmp/bin:$PATH" RUNNER_TEMP="$rt" STUB_IGNORE_TERM="${ignore_term:-}" \
+        "$guard_sh" "$@" > "$tmp/out" 2>&1 || rc=$?
+    [[ "$rc" == "$want" ]]
+}
+no_notice
+check "spot-guard.sh passes a command's success on" guarded 0 true
+check "and its exit code" guarded 3 sh -c 'exit 3'
+check "and its output" guarded 0 echo hello
+check "which is seen" grep -q -x hello "$tmp/out"
+check "with no command and no notice it passes" guarded 0
+notice
+check "after a notice it says 75" guarded 75
+check "and starts nothing" guarded 75 touch "$tmp/ran"
+check "really nothing" test ! -e "$tmp/ran"
+for ignore_term in "" 1; do
+    no_notice
+    rm -f -- "${tmp:?}/slow.pid" "${tmp:?}/slow.started"
+    ( eventually test -e "$tmp/slow.started" && notice ) &
+    raiser=$!
+    began=$SECONDS
+    check "a notice stops a running command (ignores TERM: ${ignore_term:-no})" \
+        guarded 75 slow-command "$tmp/slow"
+    check "well before it would have ended" test "$((SECONDS - began))" -lt 60
+    wait "$raiser"
+    check "with its children" eventually group_gone "$(cat "$tmp/slow.pid")"
+done
+ignore_term=""
+# A cancelled job signals the script, not the command's own group.
+no_notice
+rm -f -- "${tmp:?}/slow.pid" "${tmp:?}/slow.started"
+env -i PATH="$tmp/bin:$PATH" RUNNER_TEMP="$rt" "$guard_sh" slow-command "$tmp/slow" > /dev/null 2>&1 &
+guard_pid=$!
+check "a guarded command starts" eventually test -e "$tmp/slow.started"
+kill -TERM "$guard_pid"
+rc=0
+wait "$guard_pid" || rc=$?
+check "a signal to the guard is 143" test "$rc" = 143
+check "and reaches the command" eventually group_gone "$(cat "$tmp/slow.pid")"
+
+# The steps that are guarded. Their stand-ins record that they ran.
+mkdir -p "$tmp/ws2/ouroboros/ci/scripts"
+cp "$scripts/spot-guard.sh" "$tmp/ws2/ouroboros/ci/scripts/"
+for name in cache-sync crops-run write-manifest; do
+    cat > "$tmp/ws2/ouroboros/ci/scripts/$name.sh" <<'STUB'
+#!/bin/sh
+echo "${0##*/} $*" >> "$STUB_RAN"
+[ -z "${STUB_SAID:-}" ] || echo "$STUB_SAID"
+exit "${STUB_RC:-0}"
+STUB
+    chmod +x "$tmp/ws2/ouroboros/ci/scripts/$name.sh"
+done
+# action_step <step name> <expected exit> <VAR=value...>
+action_step() {
+    local name="$1" want="$2" rc=0
+    shift 2
+    step "$name" > "$tmp/action-step.sh"
+    [[ -s "$tmp/action-step.sh" ]] || return 1
+    rm -f -- "${tmp:?}/ran"
+    : > "$tmp/output"
+    env -i PATH="$tmp/bin:$PATH" GITHUB_WORKSPACE="$tmp/ws2" RUNNER_TEMP="$rt" STUB_RAN="$tmp/ran" \
+        GITHUB_OUTPUT="$tmp/output" CROPS_IMAGE=stub@sha256:0 CROPS_NAME=ouroboros-build-1-1 \
+        JOB_STARTED="$(date +%s)" BUILD_LIMIT_SECONDS=3600 BUILD_STOP_GRACE=60 "$@" \
+        bash --noprofile --norc -eo pipefail "$tmp/action-step.sh" > "$tmp/out" 2>&1 || rc=$?
+    [[ "$rc" == "$want" ]]
+}
+notice
+printf '#!/bin/sh\necho docker >> "%s"\n' "$tmp/ran" > "$tmp/bin/docker"
+for name in "Pull the build image" "Copy the cache in" "Restore the hash database" \
+    "Start the upload loop" "Build"; do
+    check "after a notice, '$name' ends with 75" action_step "$name" 75
+    check "and runs nothing: $name" test ! -e "$tmp/ran"
+done
+check "the build step then gives no exit code, so nothing is saved" test ! -s "$tmp/output"
+no_notice
+for name in "Copy the cache in" "Restore the hash database" "Start the upload loop" "Build"; do
+    check "without a notice, '$name' runs" action_step "$name" 0
+    check "its command: $name" test -s "$tmp/ran"
+done
+
+# The hash database save step.
+saved='cache-sync: saved the hash database (1 bytes compressed)'
+no_notice
+check "a saved database passes" action_step "Save the hash database" 0 BUILD_RC=0 STUB_SAID="$saved"
+check "a passed build with no database fails" action_step "Save the hash database" 1 BUILD_RC=0
+check "a failed save fails" action_step "Save the hash database" 1 BUILD_RC=1 STUB_RC=1
+notice
+check "after a notice a passed build is not failed for it" action_step "Save the hash database" 0 BUILD_RC=0
+check "but it is said" grep -q '^::warning::Spot interruption: the hash database was not saved' "$tmp/out"
+check "nor by a failed save" action_step "Save the hash database" 0 BUILD_RC=0 STUB_RC=1
+check "the real exit code is passed on" action_step "Save the hash database" 0 BUILD_RC=137 STUB_SAID="$saved"
+check "to hashserv-save" grep -q -x -F 'cache-sync.sh hashserv-save 137' "$tmp/ran"
+
+check "after a notice no manifest is written" action_step "Write the manifest" 0 BUILD_RC=0
+check "nothing is run for it" test ! -e "$tmp/ran"
+no_notice
+check "without one it is" action_step "Write the manifest" 0 BUILD_RC=0
+check "by write-manifest.sh" grep -q -x -F 'write-manifest.sh 0' "$tmp/ran"
+
+# The job result: result_is <expected> <build exit code> <action status>
+result_is() {
+    action_step "Job result" 0 BUILD_RC="$2" ACTION_STATUS="$3" &&
+        grep -q -x -F "result=$1" "$tmp/output"
+}
+for case in "0 0 success" "1 0 failure" "1 1 failure" "2 2 failure" "2 137 failure" "2 143 failure" \
+    "2 125 failure" "2 none failure" "2 none cancelled"; do
+    read -r want rc status <<<"$case"
+    [[ "$rc" != none ]] || rc=""
+    check "no notice, build '$rc', $status: result $want" result_is "$want" "$rc" "$status"
+done
+notice
+for rc in 1 2 137 143 ""; do
+    check "a notice and build '$rc': result 75" result_is 75 "$rc" failure
+done
+check "a notice after a successful build: result 0" result_is 0 0 success
+check "a later failure is not the notice's: result 1" result_is 1 0 failure
+no_notice
+
+# Starting and stopping the watcher. First the real one, with no metadata
+# service to reach.
+mkdir -p "$tmp/ws3/ouroboros/ci/scripts" "$tmp/watch-work"
+cp "$scripts/spot-watch.sh" "$tmp/ws3/ouroboros/ci/scripts/"
+watcher=""
+watch_step() { # watch_step <step name> <expected exit>
+    action_step "$1" "$2" GITHUB_WORKSPACE="$tmp/ws3" WORKDIR="$tmp/watch-work" \
+        SPOT_IMDS_URL=http://127.0.0.1:1 SPOT_POLL=0.2
+}
+printf '#!/bin/sh\n' > "$tmp/bin/docker"
+check "the watcher starts" watch_step "Start the Spot watcher" 0
+watcher="$(cat "$rt/spot-watch.pid")"
+check "and outlives the step" kill -0 "$watcher"
+check "it warns when it has no token" eventually grep -q 'no metadata token' "$rt/spot-watch.log"
+check "the stop step passes" watch_step "Stop the Spot watcher" 0
+check "it prints the watcher's warnings" grep -q '^::warning::spot-watch: no metadata token' "$tmp/out"
+check "with no word of an early end" test "$(grep -c 'ended early' "$tmp/out")" = 0
+check "and stops the whole watcher" eventually group_gone "$watcher"
+check "a watcher that is gone is reported" watch_step "Stop the Spot watcher" 0
+check "as ended early" grep -q '^::warning::The Spot watcher ended early' "$tmp/out"
+printf '#!/bin/sh\necho "::error::spot-watch: broken"\nexit 2\n' > "$tmp/ws3/ouroboros/ci/scripts/spot-watch.sh"
+check "a watcher that cannot start is 2" watch_step "Start the Spot watcher" 2
+check "with what it said" grep -q 'spot-watch: broken' "$tmp/out"
+rm -f -- "${rt:?}/spot-watch.pid" "${rt:?}/spot-watch.log"
+check "the stop step passes with no watcher started" watch_step "Stop the Spot watcher" 0
+
+# The container still up after the build step gets less time after a notice.
+cat > "$tmp/bin/docker" <<'STUB'
+#!/bin/sh
+echo "$*" >> "$STUB_LOG"
+case "$1" in
+    ps) [ -e "$STUB_LOG.running" ] && echo abc123 ;;
+    stop) rm -f -- "${STUB_LOG:?}.running" ;;
+esac
+exit 0
+STUB
+notice
+check "stop step after a notice" stop_step 0 1 RUNNER_TEMP="$rt"
+check "with a short grace" grep -q -x -F 'stop --time 5 ouroboros-build-1-1' "$tmp/docker.log"
+
+# The summary.
+rm -f -- "${rt:?}/save.log"
+check "the summary of an interrupted job" summary RUNNER_TEMP="$rt" RESULT=75 BUILD_RC=137
+check "it gives the result" grep -q -x -F -e '- Job result: 75' "$tmp/summary.md"
+check "and the interruption" grep -q -x -F -e \
+    '- Spot interruption recorded at 2026-01-01T00:00:00Z; no manifest is written' "$tmp/summary.md"
+check "with no database saved" grep -q -x -F -e '- Hash database: not saved' "$tmp/summary.md"
+echo "$saved" > "$rt/save.log"
+check "the summary after a save" summary RUNNER_TEMP="$rt" RESULT=75
+check "says saved" grep -q -x -F -e '- Hash database: saved' "$tmp/summary.md"
+no_notice
+
+# The order of the steps, and the outputs.
+after() { test "$(line_of "$1")" -lt "$(line_of "$2")"; }
+check "the watcher starts after the stage" after "Stage ouroboros into the work directory" "Start the Spot watcher"
+check "and before the image pull" after "Start the Spot watcher" "Pull the build image"
+check "it is stopped after the build step and the save" after "Save the hash database" "Stop the Spot watcher"
+check "the result comes after every step that can fail the job" after "Upload logs" "Job result"
+check "and before the summary" after "Job result" "Summary"
+# shellcheck disable=SC2016  # literal workflow expression
+check "the action has the result as output" grep -q -x -F \
+    '    value: ${{ steps.result.outputs.result }}' "$action"
+for name in build cache-seed; do
+    yml="$repo/.github/workflows/$name.yml"
+    # shellcheck disable=SC2016  # literal workflow expression
+    check "$name.yml: the job has the result as output" grep -q -x -F \
+        "      result: \${{ steps.cache.outputs.result || '2' }}" "$yml"
+    check "$name.yml: from the step with that id" grep -q -x -F '        id: cache' "$yml"
+done
+check "cache-seed.yml: both jobs have it" grep -q -x -F '    outputs: *outputs' "$repo/.github/workflows/cache-seed.yml"
 
 # ---- check-workflows.sh rules for the dispatch-only files ----------------------
 cases=0

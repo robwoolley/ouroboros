@@ -884,6 +884,205 @@ class Hashserv(Base):
         self.assertEqual(self.s3(), {})
 
 
+class Interrupted(Base):
+    """After the host has recorded a Spot interruption (T6.2).
+
+    The time limits here are a few seconds, and the assertions on elapsed time
+    are only that nothing ran to its usual limit of minutes.
+    """
+
+    KEY = Hashserv.KEY
+    db = Hashserv.db
+    make_db = Hashserv.make_db
+    rows = Hashserv.rows
+    ready = Hashserv.ready
+    SHORT = {"CACHE_SPOT_DRAIN_TIMEOUT": "2", "CACHE_DRAIN_TIMEOUT": "600"}
+
+    def notice(self):
+        self.write(os.path.join(self.runner_temp, "spot-interrupted"), "2026-01-01T00:00:00Z {}\n")
+
+    def wait_for(self, what):
+        deadline = time.time() + 60
+        while not what():
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+
+    def hung_aws(self):
+        return os.path.join(self.stub, "hung-pid")
+
+    def assert_gone(self, pid):
+        def gone():
+            try:
+                with open("/proc/%d/stat" % pid) as f:
+                    return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+            except FileNotFoundError:
+                return True
+        self.wait_for(gone)
+
+    def assert_blocked(self, code="1"):
+        self.make_db(self.db())
+        self.write(self.state("restore"), "ok")
+        self.run_sync("hashserv-save", code, rc=1)
+        self.assertNotIn(self.KEY, self.s3())
+
+    def test_save_after_every_interrupted_exit_code(self):
+        self.ready()
+        self.make_db(self.db(), wal=True)
+        self.notice()
+        for code in ("0", "1", "2", "130", "137", "143"):
+            shutil.rmtree(os.path.join(self.stub, "s3"), ignore_errors=True)
+            self.run_sync("hashserv-save", code)
+            self.assertIn(self.KEY, self.s3(), code)
+        shutil.rmtree(os.path.join(self.work, "build"))
+        self.run_sync("hashserv-restore", CACHE_WRITE="0")
+        self.assertEqual(self.rows(self.db()), [("saved",)])
+
+    def test_those_codes_without_a_notice_do_not_save(self):
+        self.ready()
+        self.make_db(self.db())
+        for code in ("2", "130", "137", "143"):
+            out = self.run_sync("hashserv-save", code)
+            self.assertIn("did not stop cleanly", out)
+        self.notice()
+        for code in ("125", "126", "127", "139"):
+            self.run_sync("hashserv-save", code)
+        self.assertNotIn(self.KEY, self.s3())
+
+    def test_damaged_database_is_not_saved(self):
+        self.ready()
+        self.write(self.db(), "not a database " * 1000)
+        self.notice()
+        self.run_sync("hashserv-save", "137", rc=1)
+        self.assertNotIn(self.KEY, self.s3())
+
+    def test_no_drain_or_a_failed_one_blocks_the_save(self):
+        self.notice()
+        self.ready(drain="failed")
+        self.assert_blocked("137")
+        os.unlink(self.state("drain"))
+        self.run_sync("hashserv-save", "2", rc=1)
+
+    def test_save_upload_is_limited(self):
+        self.ready()
+        self.make_db(self.db())
+        self.notice()
+        self.control(hang=300)
+        started = time.time()
+        out = self.run_sync("hashserv-save", "1", rc=1, CACHE_SPOT_SAVE_TIMEOUT="2")
+        self.assertLess(time.time() - started, 60)
+        self.assertIn("out of time", out)
+        self.assert_gone(int(self.read(self.hung_aws())))
+
+    def interrupted_drain(self, before):
+        """An upload that hangs, and a notice before or during the drain."""
+        self.control(hang=300)
+        self.run_sync("push-start", CACHE_PUSH_INTERVAL="1", **self.SHORT)
+        self.write(self.out("downloads", "a"))
+        self.wait_for(lambda: os.path.exists(self.hung_aws()) and self.read(self.hung_aws()))
+        aws = int(self.read(self.hung_aws()))
+        raiser = None
+        if before:
+            self.notice()
+        else:
+            # Once drain has asked the loop to stop, with its long limit.
+            raiser = threading.Thread(
+                target=lambda: (self.wait_for(lambda: os.path.exists(self.state("stop"))),
+                                self.notice()))
+            raiser.start()
+        started = time.time()
+        out = self.run_sync("drain", **self.SHORT)
+        self.assertLess(time.time() - started, 60)
+        if raiser:
+            raiser.join()
+        self.assertIn("Spot interruption: the outbox was not fully uploaded", out)
+        self.assertEqual(self.read(self.state("drain")).strip(), "incomplete")
+        self.assert_gone(aws)
+        self.assert_gone(int(self.read(self.state("loop.pid"))))
+        # An incomplete drain does not block the save.
+        self.control()
+        self.make_db(self.db())
+        self.write(self.state("restore"), "ok")
+        self.run_sync("hashserv-save", "137")
+        self.assertIn(self.KEY, self.s3())
+
+    def test_notice_before_the_drain(self):
+        self.interrupted_drain(before=True)
+
+    def test_notice_during_the_drain(self):
+        self.interrupted_drain(before=False)
+
+    def test_a_complete_drain_stays_ok(self):
+        self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
+        self.write(self.out("downloads", "a"))
+        self.notice()
+        self.run_sync("drain", CACHE_SPOT_DRAIN_TIMEOUT="30")
+        self.assertEqual(self.read(self.state("drain")).strip(), "ok")
+
+    def test_rejected_file_still_fails_and_blocks_the_save(self):
+        self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
+        os.makedirs(self.out("downloads"), exist_ok=True)
+        os.symlink(os.path.join(self.host, "secret"), self.out("downloads", "link"))
+        self.notice()
+        self.run_sync("drain", rc=1, CACHE_SPOT_DRAIN_TIMEOUT="30")
+        self.assertEqual(self.read(self.state("drain")).strip(), "failed")
+        self.assert_blocked()
+        self.nothing_leaked()
+
+    def test_dead_loop_gets_no_second_limit_and_blocks_the_save(self):
+        self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
+        os.killpg(int(self.read(self.state("loop.pid"))), signal.SIGKILL)
+        self.write(self.out("downloads", "a"))
+        self.notice()
+        self.control(hang=300)
+        started = time.time()
+        out = self.run_sync("drain", rc=1, **self.SHORT)
+        self.assertLess(time.time() - started, 60)
+        self.assertIn("died early", out)
+        self.assert_blocked()
+
+    def test_hung_loop_is_killed_and_blocks_the_save(self):
+        self.run_sync("push-start", CACHE_PUSH_INTERVAL="300")
+        pid = int(self.read(self.state("loop.pid")))
+        os.kill(pid, signal.SIGSTOP)
+        self.notice()
+        started = time.time()
+        out = self.run_sync("drain", rc=1, **self.SHORT)
+        self.assertLess(time.time() - started, 60)
+        self.assertIn("did not finish in time", out)
+        self.assert_gone(pid)
+        self.assert_blocked()
+
+    def test_a_hang_anywhere_ends_the_process(self):
+        self.notice()
+        code = """
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("cache_sync", sys.argv[1])
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+helper.SPOT_HARD_MARGIN = 1
+limit = helper.SpotLimit("CACHE_SPOT_SAVE_TIMEOUT", 1)
+with helper.bounded(limit, "the test", lambda: print("last", flush=True)):
+    time.sleep(300)
+"""
+        done = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", code, os.path.join(SCRIPTS, "cache-sync.py")],
+            env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("the test did not end in its time limit", done.stdout)
+        self.assertIn("last", done.stdout)
+
+    def test_staging_stops_at_the_limit(self):
+        helper = load_helper()
+        self.write(os.path.join(self.work, "obj"), "x" * 100)
+        fd = os.open(self.work, os.O_RDONLY)
+        try:
+            with self.assertRaises(helper.AwsError):
+                helper.stage(fd, "obj", self.path("copy"), 1000, lambda: True)
+        finally:
+            os.close(fd)
+        self.assertFalse(os.path.exists(self.path("copy")))
+
+
 class Logs(Base):
     def test_collects_only_plain_files(self):
         dest = self.path("artifacts")
