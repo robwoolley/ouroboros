@@ -80,7 +80,7 @@ D35 to D37 in [decisions.md](../../decisions.md) were accepted on 2026-12-23.
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
 | T6.1 Watcher and clean stop | spot-resilience, workflows (`bb-limit.sh`) | in progress | [T6.1](T6.1-watcher-and-stop.md) |
-| T6.2 Upload and save after an interruption | workflows | todo | [T6.2](T6.2-save-after-interruption.md) |
+| T6.2 Upload and save after an interruption | workflows | in progress | [T6.2](T6.2-save-after-interruption.md) |
 | T6.3 Retry on on-demand | workflows | todo | [T6.3](T6.3-retry.md) |
 | T6.4 FIS experiment | infra | todo | [T6.4](T6.4-fis.md) |
 | T6.5 Interruption test | orchestrator | todo | [T6.5](T6.5-interruption-test.md) |

@@ -184,7 +184,7 @@ ouroboros/
   ci/scripts/check-cache-sync.py       their offline tests (M4)
   ci/scripts/build.sh                  the build, inside the container (M4)
   ci/scripts/check-build.sh            offline tests of the build path (M4)
-  ci/scripts/crops-run.sh  dry-run.sh  bb-limit.sh  spot-watch.sh
+  ci/scripts/crops-run.sh  dry-run.sh  bb-limit.sh  spot-watch.sh  spot-guard.sh
   ci/scripts/bb-limit.sh               stops bitbake cleanly at a deadline (M5)
   ci/scripts/write-manifest.sh         records the sstate a build used (M5)
   ci/scripts/write-manifest.py         its helper (M5)
@@ -230,6 +230,7 @@ ouroboros/
 | `HASHSERV_URL` | repo variable | `auto` in phase 1 | hash-equivalence server |
 | `SPOT_GRACE` | workflow (M6) | `15` | after the flag, seconds between bitbake's first and second interrupt |
 | `SPOT_STOP_AFTER` | workflow (M6) | `40` | seconds after the notice before the host stops the container |
+| `CACHE_SPOT_DRAIN_TIMEOUT`, `CACHE_SPOT_SAVE_TIMEOUT` | workflow (M6, optional) | `25`, `20` | limits on the drain and the database save after a notice |
 | `FETCH_ALL` | workflow (M5) | `1` in the seed, else `0` | after a successful build, fetch every source the target needs |
 | `MIRROR_ONLY` | `build.yml` (M5) | `0`, or `1` for T08 | fetch every source with only our download mirror; forces `CACHE_WRITE=0` and `USE_CDN=0` |
 | `BUILD_LIMIT_SECONDS` | workflow (M5) | `10800` | time from the start of the job until bitbake is asked to stop |
@@ -263,6 +264,7 @@ Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
 | Item | Values |
 | --- | --- |
 | Build exit codes | 0 success · 1 build failure · 2 config or setup error · 75 Spot interruption (decided by the host from its own record, D35) |
+| Job result (M6) | the `result` output of each build job: 0, 1, 2 or 75. 75 means a recorded notice stopped the job's work; a build that failed by itself before the notice stays 1 |
 | Runner labels | `ouroboros-spot` (builds) · `ouroboros-ondemand` (seed retries, Spot retries); labels are not an access control (D26) |
 | IAM roles | `ouroboros-ci-read` (same-repo PRs and main: S3 read) · `ouroboros-ci-write` (main and the seed job only: S3 read/write) · `ouroboros-ci-prune` (main only: delete under `sstate/` and `downloads/`) |
 | Resource prefix | `ouroboros-` in the `prod` workspace, `ouroboros-sandbox-` in `sandbox` |
