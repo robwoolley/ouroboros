@@ -110,12 +110,16 @@ python downloads_mirror_update() {
             continue
         try:
             ud = fetcher.ud[url]
-            # A gitsm URL also stands for its submodules, nested ones too,
-            # each with a mirror tarball of its own.
-            uds = [ud] + ud.method.implicit_urldata(ud, d)
         except Exception as exc:
             bb.warn("mirror_updates: error copying download for %s: %s" % (url, exc))
             continue
+        uds = [ud]
+        try:
+            # A gitsm URL also stands for its submodules, nested ones too,
+            # each with a mirror tarball of its own.
+            uds += ud.method.implicit_urldata(ud, d)
+        except Exception as exc:
+            bb.warn("mirror_updates: not copying the submodules of %s: %s" % (url, exc))
         for ud in uds:
             try:
                 if ud.type == "file":
