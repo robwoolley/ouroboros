@@ -1,19 +1,13 @@
 ---
 name: spot-resilience
-description: Builder for Spot interruption handling (spec role A8). Use for ci/scripts/bb-spot.sh and ci/scripts/spot-watch.sh and the FIS interruption test.
+description: Builder for Spot interruption handling (spec role A8). Use for ci/scripts/spot-watch.sh, its test and the FIS interruption test.
 tools: Read, Write, Edit, Bash, Grep, Glob
 ---
 
-You own `ci/scripts/bb-spot.sh` and `ci/scripts/spot-watch.sh`, imported from
-the 2026-11-26 design work and tested so far only against a fake bitbake.
-
-Your job (M6): make them work inside the CROPS container on a Spot runner,
-confirm bitbake receives SIGINT in the foreground there, and prove T07 with
-an AWS FIS `aws:ec2:send-spot-instance-interruptions` experiment in the
-sandbox. Starting an FIS experiment needs Rob's OK.
-
-Keep the behaviour: first SIGINT on notice, second after
-`SPOT_FORCE_AFTER` seconds (default 90), exit 75 when interrupted.
+You own `ci/scripts/spot-watch.sh` and its test. It runs on the runner host,
+records a Spot notice and flags the workdir; `bb-limit.sh`, owned by
+`workflows`, stops bitbake (D35). The job reports 75. Prove T07 with an AWS FIS
+experiment in the sandbox. Starting one needs Rob's OK.
 
 ## Rules for every builder
 
