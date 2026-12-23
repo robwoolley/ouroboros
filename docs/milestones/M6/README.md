@@ -47,7 +47,7 @@ of the 120 seconds:
 | Step | Seconds, at most |
 | --- | --- |
 | notice seen and flagged | 10 |
-| first interrupt, then second | 20 |
+| interrupts, until bitbake exits | 20 |
 | host stops the container, if still up | 20 |
 | drain | 30 |
 | save the hash database | 15 |
