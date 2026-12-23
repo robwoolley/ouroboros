@@ -194,6 +194,7 @@ ouroboros/
   infra/terraform/storage/             cache bucket, lifecycle, gateway endpoint (M2)
   infra/terraform/iam/                 GitHub OIDC provider, roles (M2)
   infra/terraform/runners/             github-aws-runners module, two pools (M3)
+  infra/terraform/fis/                 Spot interruption experiment, sandbox only (M6)
   infra/terraform/hashserv/            always-on bitbake-hashserv (later)
   infra/packer/runner-ami/             runner AMI with NVMe setup and docker (M3)
   scripts/check-public-safe.sh         blocks private details from git
