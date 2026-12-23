@@ -12,7 +12,7 @@ of the [spec](../spec.md). Live status is in [status.json](../status.json).
 | [M3](M3/README.md) | Self-hosted Spot runners | T02; dry run on `ouroboros-spot` | done |
 | [M4](M4/README.md) | Cache plumbing | `zlib-native` uploads only when trusted | done |
 | [M5](M5/README.md) | ros-image-core cold seed and warm rebuild | T04, T05, T06, T08 | done |
-| [M6](M6/README.md) | Spot resilience | T07 | todo |
+| [M6](M6/README.md) | Spot resilience | T07 | in progress |
 | [M7](M7/README.md) | Cache ops | T09, T10 | todo |
 | [M8](M8/README.md) | Expand | Rob's call | todo |
 
