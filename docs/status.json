@@ -1,6 +1,6 @@
 {
   "updated": "2026-12-23",
-  "current_milestone": "M5",
+  "current_milestone": "M6",
   "milestones": [
     {"id": "M0", "title": "Workspace and guardrails", "status": "done",
      "tasks": [
@@ -59,7 +59,14 @@
        {"id": "T5.8", "title": "Verify M5", "status": "done"},
        {"id": "T5.9", "title": "Mirror shallow git sources", "status": "done"}
      ]},
-    {"id": "M6", "title": "Spot resilience", "status": "todo", "tasks": []},
+    {"id": "M6", "title": "Spot resilience", "status": "todo", "tasks": [
+       {"id": "T6.1", "title": "Watcher and clean stop", "status": "todo"},
+       {"id": "T6.2", "title": "Upload and save after an interruption", "status": "todo"},
+       {"id": "T6.3", "title": "Retry on on-demand", "status": "todo"},
+       {"id": "T6.4", "title": "FIS experiment", "status": "todo"},
+       {"id": "T6.5", "title": "Interruption test", "status": "todo"},
+       {"id": "T6.6", "title": "Verify M6", "status": "todo"}
+     ]},
     {"id": "M7", "title": "Cache ops", "status": "todo", "tasks": []},
     {"id": "M8", "title": "Expand", "status": "todo", "tasks": []}
   ],
