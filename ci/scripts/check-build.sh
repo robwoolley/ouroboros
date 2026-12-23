@@ -47,6 +47,17 @@ case "$1" in
         fi
         # What bb-limit.sh does at the deadline.
         [ -z "$hit" ] || : > "$PWD/build/ci-logs/time-limit"
+        case "$4" in
+            *--runall=fetch*) hit="${STUB_FETCH_SPOT:-}" ;;
+            *) hit="${STUB_SPOT:-}" ;;
+        esac
+        # What bb-limit.sh does when the flag stops bitbake.
+        [ -z "$hit" ] || { mkdir -p "$PWD/ci-spot"; : > "$PWD/ci-spot/interrupted"; : > "$PWD/build/ci-logs/spot-stop"; }
+        # A notice that arrives when bitbake has already finished.
+        case "${STUB_NOTICE:-}:$4" in
+            build:*--runall=fetch*) ;;
+            build:*) mkdir -p "$PWD/ci-spot"; : > "$PWD/ci-spot/interrupted" ;;
+        esac
         exit "$rc" ;;
     dump)
         [ -z "${STUB_DUMP_WARN:-}" ] ||
@@ -86,16 +97,16 @@ logged() { grep -q -e "$1" "$tmp/kas.log"; }
 not_logged() { ! grep -q -e "$1" "$tmp/kas.log"; }
 
 check "a default build passes" run 0
-check "default target" logged '-c bitbake zlib-native$'
+check "default target" logged 'spot-stop zlib-native$'
 check "CDN fragment with USE_CDN=1" logged 'mirrors.yml:.*mirror-cdn.yml'
 check "no write fragment with CACHE_WRITE=0" not_logged 'cache-write.yml'
 check "a writing build passes" run 0 CACHE_WRITE=1 USE_CDN=0 TARGET=glibc:do_fetch
-check "write fragment with CACHE_WRITE=1" logged 'cache-write.yml -c bitbake glibc:do_fetch$'
+check "write fragment with CACHE_WRITE=1" logged 'cache-write.yml -c .*spot-stop glibc:do_fetch$'
 check "no CDN fragment with USE_CDN=0" not_logged 'mirror-cdn.yml'
 check "bitbake failure is 1" run 1 STUB_BITBAKE_RC=1
 check "bitbake killed by a signal is 2" run 2 STUB_BITBAKE_RC=137
 check "checkout failure is 2" run 2 STUB_CHECKOUT_RC=1
-check "no bitbake after a failed checkout" not_logged 'bitbake'
+check "no bitbake after a failed checkout" not_logged 'bb-limit'
 # shellcheck disable=SC2016  # the hostile targets are literal text
 for bad in 'USE_CDN=' 'USE_CDN=yes' 'CACHE_WRITE=' 'CACHE_WRITE=2' 'TARGET=a b' 'TARGET=a;id' \
     'TARGET=$(id)' 'TARGET=-c' 'TARGET=a:b' 'META_ROS_URL=https://github.com/a/b' 'META_ROS_REF=x' \
@@ -114,17 +125,18 @@ later=$(($(date +%s) + 3600))
 check "no fetch by default" run 0
 check "no fetch pass then" not_logged 'runall'
 check "FETCH_ALL=1 passes" run 0 FETCH_ALL=1
-check "it fetches everything for the target" logged '-c bitbake -k --runall=fetch zlib-native$'
-check "after the build" test "$(grep -c -e ' -c bitbake' "$tmp/kas.log")" = 2
+check "it fetches everything for the target" logged 'spot-stop -k --runall=fetch zlib-native$'
+check "after the build" test "$(grep -c -e 'bb-limit.sh' "$tmp/kas.log")" = 2
 check "a failed fetch is 1" run 1 FETCH_ALL=1 STUB_FETCH_RC=1
 check "a killed fetch is 2" run 2 FETCH_ALL=1 STUB_FETCH_RC=137
 check "no fetch after a failed build" run 1 FETCH_ALL=1 STUB_BITBAKE_RC=1
 check "no fetch pass after that" not_logged 'runall'
 check "a deadline runs bitbake under bb-limit.sh" run 0 BUILD_DEADLINE="$later" BUILD_STOP_GRACE=7
-check "with the deadline, the grace and the flag" \
-    logged "-c .*/ouroboros/ci/scripts/bb-limit.sh $later 7 .*/ci-logs/time-limit zlib-native\$"
-check "no bb-limit.sh without a deadline" run 0
-check "plain bitbake then" not_logged 'bb-limit'
+check "with the deadline, the grace, the Spot flag and its grace" logged \
+    "-c .*/ouroboros/ci/scripts/bb-limit.sh $later 7 .*/ci-logs/time-limit $work/ci-spot/interrupted 20 .*/ci-logs/spot-stop zlib-native\$"
+check "bb-limit.sh watches for the flag without a deadline too" run 0 SPOT_GRACE=9
+check "with deadline 0 and the given grace" logged \
+    "bb-limit.sh 0 900 .*/ci-logs/time-limit .*/ci-spot/interrupted 9 .*/ci-logs/spot-stop zlib-native\$"
 for codes in 0 1; do
     check "stopped at the limit with bitbake exit $codes is 1" \
         run 1 BUILD_DEADLINE="$later" STUB_LIMIT=1 STUB_BITBAKE_RC="$codes" FETCH_ALL=1
@@ -140,17 +152,48 @@ check "it is reported in fetch.log" grep -q '^bb-limit: time limit reached' "$wo
 check "no fetch with under a minute left" run 1 FETCH_ALL=1 BUILD_DEADLINE="$(($(date +%s) + 30))"
 check "no fetch pass with so little time" not_logged 'runall'
 check "a deadline already past is 2" run 2 BUILD_DEADLINE=1
-check "no bitbake then" not_logged 'bitbake'
-for bad in FETCH_ALL=2 BUILD_DEADLINE=soon 'BUILD_DEADLINE=1;id' BUILD_STOP_GRACE=x; do
+check "no bitbake then" not_logged 'bb-limit'
+for bad in FETCH_ALL=2 BUILD_DEADLINE=soon 'BUILD_DEADLINE=1;id' BUILD_STOP_GRACE=x SPOT_GRACE=x 'SPOT_GRACE=1;id'; do
     check "rejects $bad" run 2 "$bad"
     check "no kas run for $bad" no_kas
 done
+
+# ---- a Spot interruption flag (T6.1) --------------------------------------------
+spot="$work/ci-spot/interrupted"
+raise() { mkdir -p "$work/ci-spot" && : > "$spot"; }
+lower() { rm -f -- "${spot:?}"; }
+raise
+check "the flag before the build is 1" run 1
+check "no bitbake then" not_logged 'bb-limit'
+check "it is reported in bitbake.log" grep -q '^bb-limit: Spot interruption' "$work/build/ci-logs/bitbake.log"
+check "build.sh leaves the flag" test -e "$spot"
+check "nor a mirror-only fetch" run 1 MIRROR_ONLY=1 USE_CDN=0
+check "no bitbake for it" not_logged 'bb-limit'
+for codes in 0 1; do
+    lower
+    check "stopped by the flag with bitbake exit $codes is 1" \
+        run 1 STUB_SPOT=1 STUB_BITBAKE_RC="$codes" FETCH_ALL=1
+    check "no fetch after the flag (exit $codes)" not_logged 'runall'
+done
+lower
+check "stopped by the flag and killed is 2" run 2 STUB_SPOT=1 STUB_BITBAKE_RC=137
+lower
+check "a flag between the build and the fetch is 1" run 1 FETCH_ALL=1 STUB_NOTICE=build
+check "no fetch pass then" not_logged 'runall'
+check "it is reported in fetch.log" grep -q '^bb-limit: Spot interruption' "$work/build/ci-logs/fetch.log"
+lower
+check "a notice after a successful build leaves it successful" run 0 STUB_NOTICE=build
+lower
+check "a fetch stopped by the flag is 1" run 1 FETCH_ALL=1 STUB_FETCH_SPOT=1
+lower
+check "an old stop mark does not fail the next build" run 0
 
 # bb-limit.sh itself, with a stand-in that takes SIGINT as bitbake's UI does:
 # the first one stops it cleanly, or it waits for a second.
 cat > "$tmp/bin/bitbake" <<'STUB'
 #!/usr/bin/env python3
 import os, signal, sys, time
+print("started", flush=True)
 count = 0
 def interrupt(number, frame):
     global count
@@ -165,16 +208,30 @@ while time.time() < end:
 sys.exit(0)
 STUB
 chmod +x "$tmp/bin/bitbake"
-# limit <expected exit> <seconds to the deadline> <grace> <VAR=value...>
+# limit <expected exit> <seconds to the deadline, or none> <grace> <VAR=value...>
+# SPOT_AT raises the Spot flag that many seconds after the start (0: before it).
+# "took" is set to the seconds the run lasted.
 limit() {
-    local want="$1" in="$2" grace="$3" rc=0
+    local want="$1" in="$2" grace="$3" rc=0 raiser="" began=$SECONDS var at=""
     shift 3
-    rm -f -- "${tmp:?}/flag"
+    for var in "$@"; do
+        [[ "$var" != SPOT_AT=* ]] || at="${var#SPOT_AT=}"
+    done
+    rm -f -- "${tmp:?}/flag" "${tmp:?}/spot" "${tmp:?}/spot-mark"
+    if [[ "$at" == 0 ]]; then
+        : > "$tmp/spot"
+    elif [[ -n "$at" ]]; then
+        (sleep "$at" && : > "$tmp/spot") &
+        raiser=$!
+    fi
     # Through a pipe in a non-interactive shell, as build.sh runs it.
     # shellcheck disable=SC2016  # expanded by the inner shell
     env -i PATH="$tmp/bin:$PATH" "$@" bash -c \
-        '"$1" "$(($(date +%s) + $2))" "$3" "$4" target | cat; exit "${PIPESTATUS[0]}"' \
-        _ "$scripts/bb-limit.sh" "$in" "$grace" "$tmp/flag" > "$tmp/out" 2>&1 || rc=$?
+        'd=0; [ "$2" = none ] || d=$(($(date +%s) + $2))
+         "$1" "$d" "$3" "$4/flag" "$4/spot" "${SPOT_GRACE:-1}" "$4/spot-mark" target | cat; exit "${PIPESTATUS[0]}"' \
+        _ "$scripts/bb-limit.sh" "$in" "$grace" "$tmp" > "$tmp/out" 2>&1 || rc=$?
+    took=$((SECONDS - began))
+    [[ -z "$raiser" ]] || wait "$raiser"
     [[ "$rc" == "$want" ]]
 }
 interrupts() { [[ "$(grep -c '^interrupt' "$tmp/out")" == "$1" ]]; }
@@ -185,12 +242,31 @@ check "once" interrupts 1
 check "and the flag is made" test -e "$tmp/flag"
 check "after the grace it is interrupted again" limit 1 1 1 STUB_NEEDS=2
 check "twice" interrupts 2
+check "without a deadline or a flag bitbake ends by itself" limit 0 none 5 STUB_RUNS=2
+check "no mark then" test ! -e "$tmp/spot-mark"
+check "the flag before the start: not started" limit 1 none 30 SPOT_AT=0
+check "bitbake did not run" test "$(grep -c '^started' "$tmp/out")" = 0
+check "and the mark is made" test -e "$tmp/spot-mark"
+check "the flag during the build stops it" limit 1 none 30 SPOT_AT=2
+check "with one interrupt" interrupts 1
+check "the mark, not the time-limit one" test -e "$tmp/spot-mark" -a ! -e "$tmp/flag"
+check "after the Spot grace it is interrupted again" limit 1 3600 600 SPOT_AT=2 SPOT_GRACE=2 STUB_NEEDS=2
+check "twice for the flag" interrupts 2
+check "without waiting for the deadline's grace" test "$took" -lt 15
+check "no third interrupt" limit 0 none 30 SPOT_AT=1 STUB_NEEDS=3 STUB_RUNS=6
+check "only two" interrupts 2
+check "a flag during the deadline grace shortens it" limit 1 1 600 SPOT_AT=3 SPOT_GRACE=2 STUB_NEEDS=2
+check "two interrupts" interrupts 2
+check "soon after the flag" test "$took" -lt 15
+check "both marks are made" test -e "$tmp/spot-mark" -a -e "$tmp/flag"
+check "a flag never lengthens the deadline grace" limit 1 1 3 SPOT_AT=2 SPOT_GRACE=600 STUB_NEEDS=2
+check "which still ends on time" test "$took" -lt 15
 
 # ---- the lock file (D33) -------------------------------------------------------
 check "an unlocked repository fails the build" run 2 STUB_UNLOCKED=1
-check "no bitbake with an unlocked repository" not_logged 'bitbake'
+check "no bitbake with an unlocked repository" not_logged 'bb-limit'
 check "a legacy refspec fails the build" run 2 STUB_LEGACY=1
-check "no bitbake with a legacy refspec" not_logged 'bitbake'
+check "no bitbake with a legacy refspec" not_logged 'bb-limit'
 check "a locked build passes" run 0
 check "no --update, which makes kas ignore the lock" not_logged '--update'
 
@@ -224,6 +300,9 @@ check "with the row" grep -q -x -F "$(printf 'core\t0\t0\t1\t0')" "$tsv"
 rm -f -- "${tsv:?}"
 check "a failed build writes it too" run 1 STUB_BITBAKE_RC=1
 check "with the total" grep -q -x -F "$(printf 'total\t0\t0\t1\t0')" "$tsv"
+check "no accounting once the Spot flag is up" run 1 STUB_SPOT=1 STUB_BITBAKE_RC=1
+check "so no file" test ! -e "$tsv"
+lower
 check "a build killed by a signal keeps its exit code" run 2 STUB_BITBAKE_RC=137
 check "no accounting after a failed checkout" run 2 STUB_CHECKOUT_RC=1
 check "an earlier build's file is gone then" test ! -e "$tsv"
@@ -285,10 +364,10 @@ mkdir -p "$fetch_dir/downloads"
 rm -f -- "${tsv:?}"
 check "a mirror-only fetch passes" run 0 "${only[@]}"
 check "with the offline fragment last" logged \
-    'mirrors.yml:ouroboros/ci/kas/fetch-mirror-only.yml -c bitbake -k --runall=fetch zlib-native$'
+    'mirrors.yml:ouroboros/ci/kas/fetch-mirror-only.yml -c .*spot-stop -k --runall=fetch zlib-native$'
 check "without the CDN" not_logged 'mirror-cdn.yml'
 check "without cache writes" not_logged 'cache-write.yml'
-check "bitbake runs once" test "$(grep -c -e ' -c bitbake' "$tmp/kas.log")" = 1
+check "bitbake runs once" test "$(grep -c -e 'bb-limit.sh' "$tmp/kas.log")" = 1
 check "the fetch directory of an earlier run is removed" test ! -e "$fetch_dir/downloads/stale"
 check "no accounting" test ! -e "$tsv"
 check "a failed mirror-only fetch is 1" run 1 "${only[@]}" STUB_FETCH_RC=1
@@ -337,8 +416,8 @@ check "a failed kas dump is 2" dry_fails 2 STUB_DUMP_RC=1
 
 # ---- crops-run.sh pass-through -----------------------------------------------
 pass=(CACHE_WRITE USE_CDN CI_MIRROR_DIR CI_OUTBOX_DIR AWS_REGION AWS_DEFAULT_REGION TARGET
-    KAS_WORK_DIR KAS_MACHINE FETCH_ALL BUILD_DEADLINE BUILD_STOP_GRACE MIRROR_ONLY)
-deny=(AWS_ROLE_READ AWS_ROLE_WRITE AWS_ROLE_ARN AWS_PROFILE AWS_SESSION_TOKEN AWS_ACCESS_KEY_ID
+    KAS_WORK_DIR KAS_MACHINE FETCH_ALL BUILD_DEADLINE BUILD_STOP_GRACE MIRROR_ONLY SPOT_GRACE)
+deny=(SPOT_STOP_AFTER SPOT_FORCE_AFTER SPOT_FLAG AWS_ROLE_READ AWS_ROLE_WRITE AWS_ROLE_ARN AWS_PROFILE AWS_SESSION_TOKEN AWS_ACCESS_KEY_ID
     AWS_SECRET_ACCESS_KEY AWS_WEB_IDENTITY_TOKEN_FILE CI_BUCKET CI_REGION CI_HASHSERV_DB
     ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN GITHUB_TOKEN)
 assign=()
