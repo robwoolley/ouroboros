@@ -71,7 +71,7 @@ and the specialists are Claude Code subagents (section 4).
 | Downloads | DL_DIR mirrored to S3, `BB_GENERATE_MIRROR_TARBALLS = "1"` |
 | Cache visibility | Private bucket; CI-only writes from trusted workflows |
 | AWS credentials | GitHub OIDC; no long-lived keys |
-| Spot handling | spot-watch.sh + bb-spot.sh (in `ci/scripts/`) |
+| Spot handling | spot-watch.sh on the host + bb-limit.sh in the container (D35) |
 | Who drives the work | Claude Code in the ouroboros checkout, explaining every command it runs |
 | Public repository hygiene | No account IDs, e-mail addresses, ARNs, state or personal paths in git (section 7.4) |
 
@@ -88,7 +88,7 @@ flowchart LR
   gh[GitHub: robwoolley/ouroboros<br/>push / PR / weekly seed] -->|webhook| lambda[github-aws-runners<br/>scale-up Lambda]
   lambda --> runner
   subgraph runner[Ephemeral Spot runner, NVMe]
-    crops[CROPS container<br/>kas + bitbake via bb-spot.sh]
+    crops[CROPS container<br/>kas + bitbake via bb-limit.sh]
   end
   crops -->|1. sstate| cdn[Yocto sstate CDN<br/>+ hashserv.yoctoproject.org]
   host[Host: cache-sync.sh<br/>OIDC credentials] -->|2. copy in before the build;<br/>main and seed jobs upload during it| s3[(Private S3 bucket<br/>sstate/ downloads/ manifests/ logs/)]
@@ -141,11 +141,13 @@ consumes it.
   leaves bitbake running as root. Every build step calls
   `ci/scripts/crops-run.sh`, which does `docker run --rm` with the workdir
   and only the environment variables listed in 3.3.
-- **Signals and metadata (D24):** inside the container, `bb-spot.sh` runs
+- **Signals and metadata (D24, D35):** inside the container, `bb-limit.sh` runs
   bitbake. The container uses Docker's bridge network and cannot reach the
   instance metadata service: the runners require IMDSv2 with a hop limit of 1.
-  `spot-watch.sh` runs on the runner host, reads the interruption notice, and
-  writes a flag file in the workdir that `bb-spot.sh` polls. This protects
+  `spot-watch.sh` runs on the runner host and reads the interruption notice. It
+  records it in `RUNNER_TEMP/spot-interrupted`, which the job trusts, and makes
+  the flag `WORKDIR/ci-spot/interrupted`, without following links, which
+  `bb-limit.sh` watches. This protects
   against build code inside the container in a trusted workflow; a modified
   workflow file runs host steps as the runner user (D26), so the runner's
   instance role has no data-plane access and a host firewall rule is a second
@@ -182,7 +184,7 @@ ouroboros/
   ci/scripts/check-cache-sync.py       their offline tests (M4)
   ci/scripts/build.sh                  the build, inside the container (M4)
   ci/scripts/check-build.sh            offline tests of the build path (M4)
-  ci/scripts/crops-run.sh  dry-run.sh  bb-spot.sh  spot-watch.sh
+  ci/scripts/crops-run.sh  dry-run.sh  bb-limit.sh  spot-watch.sh
   ci/scripts/bb-limit.sh               stops bitbake cleanly at a deadline (M5)
   ci/scripts/write-manifest.sh         records the sstate a build used (M5)
   ci/scripts/write-manifest.py         its helper (M5)
@@ -226,7 +228,8 @@ ouroboros/
 | `CI_HASHSERV_DB` | workflow (M4) | under `WORKDIR` | path of the `hashserv.db` that `cache-sync.sh` restores and saves |
 | `CACHE_SESSION_SECONDS`, `CACHE_PUSH_INTERVAL`, `CACHE_DRAIN_TIMEOUT`, `CACHE_PARALLEL` | workflow (M4, optional) | | tune `cache-sync.sh`; defaults in the T4.4 task file |
 | `HASHSERV_URL` | repo variable | `auto` in phase 1 | hash-equivalence server |
-| `SPOT_FORCE_AFTER` | workflow | `90` | seconds before a forced stop |
+| `SPOT_GRACE` | workflow (M6) | `20` | after the flag, seconds between bitbake's first and second interrupt |
+| `SPOT_STOP_AFTER` | workflow (M6) | `40` | seconds after the notice before the host stops the container |
 | `FETCH_ALL` | workflow (M5) | `1` in the seed, else `0` | after a successful build, fetch every source the target needs |
 | `MIRROR_ONLY` | `build.yml` (M5) | `0`, or `1` for T08 | fetch every source with only our download mirror; forces `CACHE_WRITE=0` and `USE_CDN=0` |
 | `BUILD_LIMIT_SECONDS` | workflow (M5) | `10800` | time from the start of the job until bitbake is asked to stop |
@@ -278,7 +281,7 @@ definitions are in `.claude/agents/`.
 | `container-build` | A3, A4 | `ci/container/`, `ci/kas/`, `ci/layers/` | M1 |
 | `workflows` | A6 | `.github/workflows/`, `ci/scripts/crops-run.sh`, `ci/scripts/dry-run.sh`, `ci/scripts/build.sh`, `ci/scripts/cache-sync.sh` (M4), `.github/actions/`, `ci/scripts/bb-limit.sh` (M5) | M1 |
 | `infra` | A1, A2, A5 | `infra/`, `scripts/aws/` | M0 |
-| `spot-resilience` | A8 | `ci/scripts/bb-spot.sh`, `ci/scripts/spot-watch.sh` | M6 |
+| `spot-resilience` | A8 | `ci/scripts/spot-watch.sh` and its test | M6 |
 | `cache-ops` | A7 | `ci/scripts/write-manifest.sh` with `.py` and its test, `ci/scripts/sstate-prune.py`, `.github/workflows/sstate-prune.yml` | M5 (manifest), M7 |
 | `security-reviewer` | A9 | read-only; every change | M0 |
 | `verifier` | A10 | read-only; runs acceptance tests from a clean checkout | M1 |
