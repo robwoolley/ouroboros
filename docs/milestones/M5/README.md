@@ -87,13 +87,14 @@ attempt in 2 h 6 min. The warm rebuild (T5.7) took
 
 **PASS** on 2026-12-23 (verifier, `main` at b143999): T08 was run again and
 passes. T04, T05 and T06 stand from the first run at 504ed5e, as the only code
-change since (T5.9, which downloads are mirrored) leaves task signatures alone.
+change since, T5.9 (which downloads are mirrored), leaves task signatures
+alone. Those runs built fe3ee11, which differs from 504ed5e only in docs.
 
 | Test | Result | Evidence |
 | --- | --- | --- |
-| T04 Cold seed | pass (504ed5e) | run 51333612842 |
-| T05 Warm build | pass (504ed5e) | run 51362835512; the second seed 51396729790 at b143999 also missed 3 of 4273 |
-| T06 Yocto mirror use (D34) | pass (504ed5e) | as below |
+| T04 Cold seed | pass (first run) | run 51333612842 |
+| T05 Warm build | pass (first run) | run 51362835512; the second seed 51396729790 at b143999 also missed 3 of 4273 |
+| T06 Yocto mirror use (D34) | pass (first run) | as below |
 | T08 Downloads mirror | pass | run 51401257200: only our mirror, CDN and cache writes off; 715 `do_fetch` tasks, none failed; uninative fetched |
 
 The mirror that passed was filled by the cold seed and the second seed; a
