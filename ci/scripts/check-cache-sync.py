@@ -901,6 +901,10 @@ class Interrupted(Base):
     def notice(self):
         self.write(os.path.join(self.runner_temp, "spot-interrupted"), "2026-01-01T00:00:00Z {}\n")
 
+    def stopped(self):
+        """The action's mark that the notice stopped the build."""
+        self.write(os.path.join(self.runner_temp, "spot-stopped"), "")
+
     def wait_for(self, what):
         deadline = time.time() + 60
         while not what():
@@ -929,6 +933,7 @@ class Interrupted(Base):
         self.ready()
         self.make_db(self.db(), wal=True)
         self.notice()
+        self.stopped()
         for code in ("0", "1", "2", "130", "137", "143"):
             shutil.rmtree(os.path.join(self.stub, "s3"), ignore_errors=True)
             self.run_sync("hashserv-save", code)
@@ -943,7 +948,12 @@ class Interrupted(Base):
         for code in ("2", "130", "137", "143"):
             out = self.run_sync("hashserv-save", code)
             self.assertIn("did not stop cleanly", out)
+        # A notice that came after the build had ended by itself.
         self.notice()
+        for code in ("2", "130", "137", "143"):
+            out = self.run_sync("hashserv-save", code)
+            self.assertIn("did not stop cleanly", out)
+        self.stopped()
         for code in ("125", "126", "127", "139"):
             self.run_sync("hashserv-save", code)
         self.assertNotIn(self.KEY, self.s3())
@@ -952,11 +962,13 @@ class Interrupted(Base):
         self.ready()
         self.write(self.db(), "not a database " * 1000)
         self.notice()
+        self.stopped()
         self.run_sync("hashserv-save", "137", rc=1)
         self.assertNotIn(self.KEY, self.s3())
 
     def test_no_drain_or_a_failed_one_blocks_the_save(self):
         self.notice()
+        self.stopped()
         self.ready(drain="failed")
         self.assert_blocked("137")
         os.unlink(self.state("drain"))
@@ -1002,6 +1014,7 @@ class Interrupted(Base):
         self.control()
         self.make_db(self.db())
         self.write(self.state("restore"), "ok")
+        self.stopped()
         self.run_sync("hashserv-save", "137")
         self.assertIn(self.KEY, self.s3())
 

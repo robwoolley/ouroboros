@@ -27,7 +27,10 @@
 # image pull to the end of the job and records a notice in RUNNER_TEMP. From
 # then on spot-guard.sh stops or skips what is not needed, the drain and the
 # hash database save get short limits (cache-sync.py), and no manifest is
-# written. The "result" output is 75 if the build had not succeeded.
+# written. The "result" output is 75 only if the notice stopped the job's work,
+# which RUNNER_TEMP/spot-stopped says: a step that spot-guard.sh skipped or
+# stopped, or a build that failed with the notice already recorded when it
+# ended. A failure from before the notice keeps its own result.
 # SPOT_GRACE and SPOT_STOP_AFTER (spec 3.3) may be set in the job's env.
 
 name: cache-build
@@ -114,6 +117,7 @@ runs:
         setsid "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-watch.sh" < /dev/null > "$log" 2>&1 &
         pid=$!
         echo "$pid" > "$RUNNER_TEMP/spot-watch.pid"
+        rm -f -- "$RUNNER_TEMP/spot-stopped"
         # It clears an old flag before it says that it is watching.
         for _ in $(seq 100); do
           if grep -q '^spot-watch: watching' "$log"; then
@@ -225,11 +229,20 @@ runs:
         trap resume EXIT
         echo "::stop-commands::$token"
         "$GITHUB_WORKSPACE/ouroboros/ci/scripts/crops-run.sh" ouroboros/ci/scripts/build.sh || rc=$?
+        # Asked at once: a notice recorded after this did not stop the build.
+        noticed=0
+        [ ! -e "$RUNNER_TEMP/spot-interrupted" ] || noticed=1
         resume
         trap - EXIT
         if [ -e "$RUNNER_TEMP/build-hard-stop" ]; then
           echo "::error::The build did not stop at its time limit, so its container was stopped."
           rc=2
+        fi
+        # The watcher records a notice before it flags or stops anything, so a
+        # build that the notice stopped is always marked. One that failed by
+        # itself is marked too if the notice came before its container exited.
+        if [ "$noticed" = 1 ] && [ "$rc" != 0 ]; then
+          : > "$RUNNER_TEMP/spot-stopped"
         fi
         # build.sh's own ::error:: line was not acted on, so say it here.
         [ "$rc" = 0 ] || echo "::error::The build failed with exit code $rc; see the log above."
@@ -378,7 +391,7 @@ runs:
         BUILD_RC: ${{ steps.build.outputs.rc }}
         ACTION_STATUS: ${{ github.action_status }}
       run: |
-        if [ -e "${RUNNER_TEMP:?}/spot-interrupted" ] && [ "$BUILD_RC" != 0 ]; then
+        if [ -e "${RUNNER_TEMP:?}/spot-stopped" ] && [ "$BUILD_RC" != 0 ]; then
           result=75
         else
           case "$BUILD_RC" in

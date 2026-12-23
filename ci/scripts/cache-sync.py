@@ -61,6 +61,7 @@ DRAIN_GRACE = 60
 # After a Spot interruption (M6, T6.2): spot-watch.sh records it in this file
 # in RUNNER_TEMP, and the instance has two minutes from the notice.
 SPOT_RECORD = "spot-interrupted"
+SPOT_STOPPED = "spot-stopped"  # the notice stopped the job's work (action.yml)
 SPOT_DRAIN_TIMEOUT = 25  # CACHE_SPOT_DRAIN_TIMEOUT: uploading
 SPOT_DRAIN_WAIT = 5      # for the loop to end after that
 SPOT_SAVE_TIMEOUT = 20   # CACHE_SPOT_SAVE_TIMEOUT
@@ -1140,7 +1141,9 @@ def save_database(build_exit, spot):
     rel = release()
     name = bucket()
     parts, base = db_location()
-    interrupted = spot.seen()
+    spot.seen()  # the time limit counts from the start
+    # Not the record alone: a notice after the build had ended explains nothing.
+    interrupted = os.path.lexists(os.path.join(os.path.dirname(spot.record), SPOT_STOPPED))
     # After an interruption the integrity check below is what guards the upload.
     if build_exit not in ("0", "1") and not (interrupted and build_exit in SPOT_EXITS):
         return skip("the build did not stop cleanly (exit %s)" % build_exit, 0)

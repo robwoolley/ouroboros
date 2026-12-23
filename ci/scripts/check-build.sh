@@ -768,8 +768,9 @@ check "the line stays in the code block" grep -q -x -F '    Sstate summary: a<im
 rt="$tmp/spot-rt"
 mkdir -p "$rt"
 record="$rt/spot-interrupted"
+mark="$rt/spot-stopped"
 notice() { echo '2026-01-01T00:00:00Z {"action": "terminate"}' > "$record"; }
-no_notice() { rm -f -- "${record:?}"; }
+no_notice() { rm -f -- "${record:?}" "${mark:?}"; }
 # Polls for up to 20 s: a limit for a failure, not a timing that must be met.
 eventually() {
     local _
@@ -809,6 +810,10 @@ notice
 check "after a notice it says 75" guarded 75
 check "and starts nothing" guarded 75 touch "$tmp/ran"
 check "really nothing" test ! -e "$tmp/ran"
+check "and marks the work as stopped" test -e "$mark"
+no_notice
+check "a command that fails by itself" guarded 7 sh -c 'exit 7'
+check "leaves no mark" test ! -e "$mark"
 for ignore_term in "" 1; do
     no_notice
     rm -f -- "${tmp:?}/slow.pid" "${tmp:?}/slow.started"
@@ -820,6 +825,7 @@ for ignore_term in "" 1; do
     check "well before it would have ended" test "$((SECONDS - began))" -lt 60
     wait "$raiser"
     check "with its children" eventually group_gone "$(cat "$tmp/slow.pid")"
+    check "and marks the work as stopped" test -e "$mark"
 done
 ignore_term=""
 # A cancelled job signals the script, not the command's own group.
@@ -841,6 +847,8 @@ for name in cache-sync crops-run write-manifest; do
     cat > "$tmp/ws2/ouroboros/ci/scripts/$name.sh" <<'STUB'
 #!/bin/sh
 echo "${0##*/} $*" >> "$STUB_RAN"
+# A notice that arrives while this runs.
+[ -z "${STUB_NOTICE:-}" ] || echo '2026-01-01T00:00:00Z {}' > "$RUNNER_TEMP/spot-interrupted"
 [ -z "${STUB_SAID:-}" ] || echo "$STUB_SAID"
 exit "${STUB_RC:-0}"
 STUB
@@ -893,11 +901,54 @@ no_notice
 check "without one it is" action_step "Write the manifest" 0 BUILD_RC=0
 check "by write-manifest.sh" grep -q -x -F 'write-manifest.sh 0' "$tmp/ran"
 
-# The job result: result_is <expected> <build exit code> <action status>
+# What marks the work as stopped, and the result of each sequence of events.
+# job_result <expected>: with the exit code that the build step wrote, if any.
+job_result() {
+    local rc
+    rc="$(sed -n 's/^rc=//p' "$tmp/build.output")"
+    result_is "$1" "$rc" failure
+}
+# built <step exit> <VAR=value...>: run the build step and keep its output.
+built() {
+    local want="$1" ok=0
+    shift
+    action_step "Build" "$want" "$@" || ok=1
+    cp "$tmp/output" "$tmp/build.output"
+    return "$ok"
+}
 result_is() {
     action_step "Job result" 0 BUILD_RC="$2" ACTION_STATUS="$3" &&
         grep -q -x -F "result=$1" "$tmp/output"
 }
+for code in 1 2 137; do
+    no_notice
+    check "a build that fails by itself ($code)" built "$code" STUB_RC="$code"
+    check "is not marked" test ! -e "$mark"
+    check "then the drain runs, and a notice arrives in it" action_step "Upload what is left" 0 STUB_NOTICE=1
+    check "which is recorded" test -e "$record"
+    check "and a later notice does not make it 75 ($code)" job_result "$((code == 1 ? 1 : 2))"
+    no_notice
+    check "a build that ends with the notice recorded ($code)" built "$code" STUB_RC="$code" STUB_NOTICE=1
+    check "is marked" test -e "$mark"
+    check "and is 75 ($code)" job_result 75
+done
+no_notice
+check "a successful build with a notice" built 0 STUB_NOTICE=1
+check "is not marked either" test ! -e "$mark"
+check "and is 0" result_is 0 0 success
+no_notice
+notice
+check "a build not started for a notice" built 75
+check "is 75" job_result 75
+# The image pull fails by itself, then a notice.
+no_notice
+printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/docker"
+check "a pull that fails by itself is 2" action_step "Pull the build image" 2
+notice
+check "and stays 2 after a later notice" result_is 2 "" failure
+no_notice
+
+# The job result: result_is <expected> <build exit code> <action status>
 for case in "0 0 success" "1 0 failure" "1 1 failure" "2 2 failure" "2 137 failure" "2 143 failure" \
     "2 125 failure" "2 none failure" "2 none cancelled"; do
     read -r want rc status <<<"$case"
@@ -905,8 +956,9 @@ for case in "0 0 success" "1 0 failure" "1 1 failure" "2 2 failure" "2 137 failu
     check "no notice, build '$rc', $status: result $want" result_is "$want" "$rc" "$status"
 done
 notice
+: > "$mark"
 for rc in 1 2 137 143 ""; do
-    check "a notice and build '$rc': result 75" result_is 75 "$rc" failure
+    check "work stopped by a notice, build '$rc': result 75" result_is 75 "$rc" failure
 done
 check "a notice after a successful build: result 0" result_is 0 0 success
 check "a later failure is not the notice's: result 1" result_is 1 0 failure
