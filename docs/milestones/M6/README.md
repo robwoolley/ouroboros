@@ -73,7 +73,7 @@ beyond logging them; resuming a half-built task.
 
 ## Decisions
 
-D35 to D37 in [decisions.md](../../decisions.md) are proposed.
+D35 to D37 in [decisions.md](../../decisions.md) were accepted on 2026-12-23.
 
 ## Tasks
 
