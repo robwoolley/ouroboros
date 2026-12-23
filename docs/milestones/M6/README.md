@@ -31,24 +31,26 @@ upload what is left and save the hash database.
 - **Notice at any time.** Before bitbake starts, during parsing or between the
   build and the fetch pass, no new bitbake starts and the result is 75.
 - **The host decides the result** from its own record.
-- **Save what matters first.** The upload loop has already sent most objects.
-  After a 75 the job saves the hash database, then drains with a short limit,
-  and skips the manifest and anything else not needed.
+- **Upload, then save, both tightly limited.** The upload loop has already sent
+  most objects. After a 75 the job drains with a short limit, then saves the
+  hash database, and skips the manifest and anything else not needed. The order
+  stays as today, so that a rejected file or a dead upload loop still blocks the
+  save.
 - **Retry once on on-demand** (D36), as a second job in the same workflow, so
   the write role's trust does not change.
 - **Test with AWS Fault Injection Service** (D37), which sends a real
   interruption notice to a sandbox runner.
 
-Time budget after the notice. These are targets to be measured, and they leave
-little spare of the 120 seconds:
+Time budget after the notice. These are targets to be measured, and they use all
+of the 120 seconds:
 
 | Step | Seconds, at most |
 | --- | --- |
 | notice seen and flagged | 10 |
 | first interrupt, then second | 20 |
 | host stops the container, if still up | 20 |
-| save the hash database | 15 |
 | drain | 30 |
+| save the hash database | 15 |
 | step changes, login, reporting | 25 |
 
 Not known yet, and checked by T6.1 and T6.5: whether bitbake's forced stop
