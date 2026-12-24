@@ -14,6 +14,12 @@ Grow from one image on one machine to what meta-ros needs.
 - Always-on hashserv (A5) if spend allows.
 - Upstream CROPS changes: arm64 images, an ubuntu-24.04 image.
 
+## Tasks
+
+| Task | Owner | Status | Doc |
+| --- | --- | --- | --- |
+| T8.1 Build desktop-full | container-build, workflows | todo (needs D46 to D49) | [T8.1](T8.1-desktop-full.md) |
+
 ## Implementation
 
 Not started.

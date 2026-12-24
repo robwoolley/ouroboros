@@ -75,7 +75,9 @@
        {"id": "T7.5", "title": "Metrics, logs and size alarm", "status": "done"},
        {"id": "T7.6", "title": "Verify M7", "status": "todo"}
      ]},
-    {"id": "M8", "title": "Expand", "status": "todo", "tasks": []}
+    {"id": "M8", "title": "Expand", "status": "todo", "tasks": [
+       {"id": "T8.1", "title": "Build desktop-full", "status": "todo"}
+     ]}
   ],
   "tests": {
     "T01": "pass", "T02": null, "T03": null, "T04": "pass", "T05": "pass", "T06": "pass",
