@@ -249,7 +249,7 @@ repository.
 | --- | --- | --- |
 | `sstate/<release>/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
 | `downloads/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
-| `manifests/<release>/<distro>/<branch>/<target>/<run-id>-<attempt>.txt.zst` | every successful main or seed job; from T7.1 it names every sstate object the target's task graph refers to (D38) | pruner |
+| `manifests/<release>/<distro>/<branch>/<target>/<run-id>-<attempt>.txt.zst` | every successful main or seed job; this key and its content apply from T7.1 (D38): it names every sstate object the target's task graph refers to | pruner |
 | `logs/<run-id>/` | cache-writing jobs on `main`, from M7 (D32, D42) | people |
 | `hashserv/<release>/db.sqlite.zst` | main and seed jobs (phase 1) | all jobs |
 | `hashserv/<release>/backup/<date>.sqlite.zst` | hashserv host, daily (later) | restore only |
@@ -275,7 +275,8 @@ Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
 The pruner (M7, D38 to D43) keeps, per release, distro, branch and target, the
 newest 3 complete manifests, plus all manifests of the last 30 days and every
 manifest made before T7.1, and deletes only other `sstate/<release>/` objects
-older than 14 days. It deletes nothing for a release without a complete
+older than 14 days. An archive and its `.siginfo` are kept or deleted
+together. It deletes nothing for a release without a complete
 `ros-image-core` manifest from the last 30 days, if anything cannot be read, or
 if more than half of the release's objects would go. The scheduled run is a dry
 run; a delete names a dry run, stays within its list and needs Rob's OK. Its
@@ -384,7 +385,7 @@ a baseline. Tests are for `ros-image-core` on `qemux86-64` until M8.
 | T07 | Spot interruption | FIS interruption mid-build → exit 75; sstate from finished tasks in S3; retry passes on on-demand |
 | T08 | Downloads mirror | With `BB_NO_NETWORK = "1"` and only the S3 mirror allowed, `bitbake -c fetch` for the image succeeds |
 | T09 | Pruner dry run | Lists only objects no kept manifest references; deletes nothing |
-| T10 | Pruner real run | After pruning, a rebuild of T05's commit has the same miss count ±1% |
+| T10 | Pruner real run | Rebuilds of the same commit of `main` just before and just after pruning have miss counts within 1% |
 | T11 | Hashserv restore | Restoring the hashserv database (phase 1: from S3) leaves T05's hit rate unchanged |
 | T12 | No NAT cost | VPC Flow Logs or Cost Explorer show no NAT gateway in the path for a T05 run |
 | T13 | Public safety | gitleaks and `scripts/check-public-safe.sh` pass on the full history |
