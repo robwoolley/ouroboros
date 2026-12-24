@@ -36,4 +36,7 @@ locals {
   # relies on the read role being refused there, and nothing here writes it.
   write_prefixes = ["sstate", "downloads", "manifests", "logs", "hashserv"]
   prune_prefixes = ["sstate"] # not downloads/: M7 does not prune it (D41)
+
+  # The one CloudWatch namespace the write role may put metrics into (spec 3.4).
+  metric_namespace = "ouroboros/ci"
 }

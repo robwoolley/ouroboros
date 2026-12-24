@@ -117,7 +117,7 @@ resource "aws_iam_role" "ci" {
   depends_on = [terraform_data.workspace_guard]
 }
 
-# ---- Permissions: one bucket, explicit actions, no wildcards on actions ----
+# ---- Permissions: one bucket and one metric namespace, no wildcard actions ----
 
 data "aws_iam_policy_document" "read" {
   statement {
@@ -150,6 +150,20 @@ data "aws_iam_policy_document" "write" {
     sid       = "ListMultipartUploads"
     actions   = ["s3:ListBucketMultipartUploads"]
     resources = [local.bucket_arn]
+  }
+
+  # Build metrics (T7.5, D42). PutMetricData has no resource ARN, so "*" is the
+  # only possible resource; the namespace condition is the limit.
+  statement {
+    sid       = "PutBuildMetrics"
+    actions   = ["cloudwatch:PutMetricData"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "cloudwatch:namespace"
+      values   = [local.metric_namespace]
+    }
   }
 }
 

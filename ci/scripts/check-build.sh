@@ -887,6 +887,22 @@ check "the image is pulled before the build" \
 check "the container is stopped before the drain" \
     test "$(line_of "Stop the build container")" -lt "$(line_of "Upload what is left")"
 
+# ---- metrics and logs (T7.5) ----------------------------------------------------
+step "Send metrics and logs" > "$tmp/report.sh"
+check "the report step was found" test -s "$tmp/report.sh"
+check "only writing jobs report, after a failure too" grep -q -x -F \
+    "      if: \${{ !cancelled() && env.CACHE_WRITE == '1' && steps.stage.outcome == 'success' }}" "$action"
+check "after the logs are collected" test "$(line_of "Collect logs")" -lt "$(line_of "Send metrics and logs")"
+check "while the Spot watcher runs" \
+    test "$(line_of "Send metrics and logs")" -lt "$(line_of "Stop the Spot watcher")"
+failing_report() { # the script is not there, so the command fails
+    env -i PATH="$PATH" GITHUB_WORKSPACE="$tmp/nowhere" RUNNER_TEMP="$tmp" \
+        bash --noprofile --norc -eo pipefail "$tmp/report.sh" > "$tmp/report.out" 2>&1
+}
+check "a report that fails does not fail the step" failing_report
+check "but it warns" grep -q '^::warning::Build metrics or logs were not sent' "$tmp/report.out"
+check "and it is not guarded by spot-guard.sh" test "$(grep -c 'spot-guard' "$tmp/report.sh")" = 0
+
 # ---- the job summary -----------------------------------------------------------
 step "Summary" > "$tmp/summary.sh"
 mkdir -p "$tmp/rt/build-logs"

@@ -64,10 +64,12 @@ non-empty and wildcard-free; the full ref is built from `github_owner` and
 
 Fork PRs get no OIDC token at all (D21).
 
-## Permissions (one bucket, no `*` resources, no IAM write actions)
+## Permissions (one bucket, one metric namespace, no IAM write actions)
 
 - read: `s3:GetObject` on the bucket's objects; `s3:ListBucket`, `s3:GetBucketLocation` on the bucket.
 - write: read, plus `s3:PutObject`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` under `sstate/`, `downloads/`, `manifests/`, `logs/`, `hashserv/` only, and `s3:ListBucketMultipartUploads`. Not `smoke/`.
+- write, from M7 (T7.5, D42): `cloudwatch:PutMetricData`, only when `cloudwatch:namespace` is `ouroboros/ci`.
+  The action has no resource ARN, so its resource is `*`, the one `*` resource in this stack. Read and prune do not have it.
 - prune: `s3:ListBucket` on the bucket, `s3:GetObject` under `manifests/` only, and `s3:DeleteObject` under `sstate/` only (D41).
   It cannot write anything, read `sstate/` objects or delete `downloads/`.
 

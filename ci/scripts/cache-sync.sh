@@ -9,6 +9,7 @@
 #   cache-sync.sh hashserv-restore
 #   cache-sync.sh hashserv-save <build exit code>
 #   cache-sync.sh collect-logs <dest dir> <file under WORKDIR>...
+#   cache-sync.sh report <log dir>          metrics and logs/<run-id>/ (T7.5)
 #   cache-sync.sh push-loop                 the loop itself, in the foreground
 #
 # Environment (see T4.4 "Interface"):
@@ -19,8 +20,11 @@
 #   pull           CI_MIRROR_DIR; optional CACHE_PULL_SSTATE=0 (downloads only)
 #   push, drain    CI_OUTBOX_DIR, CACHE_WRITE=1
 #   hashserv-*     CI_HASHSERV_DB (save also needs CACHE_WRITE=1)
+#   report         CACHE_WRITE=1, GITHUB_REF=main, GITHUB_RUN_ID, _ATTEMPT,
+#                  GITHUB_JOB, TARGET, BUILD_RC, BUILD_SECONDS; it only warns
 #   optional       CACHE_SESSION_SECONDS (900-3600), CACHE_PUSH_INTERVAL,
-#                  CACHE_DRAIN_TIMEOUT, CACHE_PARALLEL, CI_KAS_CONFIG
+#                  CACHE_DRAIN_TIMEOUT, CACHE_PARALLEL, CACHE_REPORT_TIMEOUT,
+#                  CI_KAS_CONFIG
 #   after a Spot   drain and hashserv-save have CACHE_SPOT_DRAIN_TIMEOUT (25) and
 #   interruption   CACHE_SPOT_SAVE_TIMEOUT (20) seconds once
 #                  RUNNER_TEMP/spot-interrupted is there (T6.2)
@@ -36,10 +40,10 @@ export LC_ALL=C
 die() { echo "::error::cache-sync.sh: $*" >&2; exit 2; }
 
 case "${1:-}" in
-    push-start|push-loop|drain|hashserv-save)
+    push-start|push-loop|drain|hashserv-save|report)
         [[ "${CACHE_WRITE:-}" == 1 ]] || die "refusing to write to the cache: CACHE_WRITE is not 1" ;;
     pull|hashserv-restore|collect-logs) ;;
-    *) die "usage: cache-sync.sh pull|push-start|push-loop|drain|hashserv-restore|hashserv-save <exit>|collect-logs <dest> <file>..." ;;
+    *) die "usage: cache-sync.sh pull|push-start|push-loop|drain|hashserv-restore|hashserv-save <exit>|collect-logs <dest> <file>...|report <log dir>" ;;
 esac
 if [[ "$1" != collect-logs ]]; then
     [[ "${YOCTO_RELEASE:-}" =~ ^[a-z]+(-[a-z]+)*$ ]] ||

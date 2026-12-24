@@ -19,7 +19,8 @@
 # asked to stop (bb-limit.sh); it then has BUILD_STOP_GRACE seconds for its
 # running tasks. The exit code is still 0 or 1, so the hash database is saved.
 # The job's timeout-minutes must leave room after that for the drain
-# (CACHE_DRAIN_TIMEOUT), the database and the logs.
+# (CACHE_DRAIN_TIMEOUT), the database, the logs and the metrics (6 minutes at
+# most).
 #
 # The runner host moves the cache (ci/scripts/cache-sync.sh, D19, D27), from
 # the checkout in GITHUB_WORKSPACE, which the container cannot change. The
@@ -387,6 +388,22 @@ runs:
         path: ${{ runner.temp }}/build-logs
         if-no-files-found: warn
         retention-days: 14
+
+    - name: Send metrics and logs
+      # Writing jobs only (D42): three CloudWatch metrics, and the log
+      # artifact's files to logs/<run-id>/. It never changes the job's result,
+      # and is not run under spot-guard.sh, whose mark would make it 75.
+      if: ${{ !cancelled() && env.CACHE_WRITE == '1' && steps.stage.outcome == 'success' }}
+      shell: bash
+      env:
+        CI_BUCKET: ${{ inputs.bucket }}
+        AWS_ROLE_WRITE: ${{ inputs.write-role }}
+        BUILD_RC: ${{ steps.build.outputs.rc }}
+        BUILD_SECONDS: ${{ steps.build.outputs.seconds }}
+      run: |
+        timeout --kill-after=10 360 \
+          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" report "$RUNNER_TEMP/build-logs" ||
+          echo "::warning::Build metrics or logs were not sent."
 
     - name: Stop the Spot watcher
       # After the build step: between a notice and the end of that step the

@@ -94,6 +94,9 @@ elif args[:2] == ["s3", "cp"]:
         log.write(target.split("/", 3)[3] + "\n")
     os.makedirs(os.path.dirname(store(target)), exist_ok=True)
     shutil.copyfile(source, store(target))
+elif args[:2] == ["cloudwatch", "put-metric-data"]:
+    if control.get("metrics_error"):
+        fail("AccessDenied")
 elif args[:2] == ["s3", "sync"]:
     source, target = store(args[2]), args[3]
     if control.get("sync_error"):
@@ -1191,6 +1194,118 @@ class Logs(Base):
         finally:
             os.close(fd)
         self.assertFalse(os.path.exists(self.path("copy")))
+
+
+class Report(Base):
+    """Build metrics and logs/<run-id>/ (T7.5)."""
+
+    SUMMARY = ("Initialising tasks...Sstate summary: Wanted 120 Local 0 Mirrors 100 "
+               "Missed 20 Current 3 (83% match, 84% complete)\n")
+
+    def setUp(self):
+        super().setUp()
+        self.logs = os.path.join(self.runner_temp, "build-logs")
+        self.write(os.path.join(self.logs, "build__ci-logs__bitbake.log"),
+                   self.SUMMARY + "Sstate summary: Wanted 9 Local 0 Mirrors 0 Missed 9 Current 0\n")
+        self.write(os.path.join(self.logs, "build__ci-logs__local.conf"), "conf")
+        self.env.update({
+            "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_JOB": "retry",
+            "TARGET": "ros-image-core", "BUILD_RC": "0", "BUILD_SECONDS": "3600",
+            "MANIFEST_CHECK": "none", "MIRROR_ONLY": "0",
+        })
+
+    def report(self, **env):
+        return self.run_sync("report", self.logs, **env)
+
+    def metrics(self):
+        calls = self.calls("cloudwatch", "put-metric-data")
+        if not calls:
+            return {}
+        args = calls[-1]["args"]
+        self.assertEqual(args[args.index("--namespace") + 1], "ouroboros/ci")
+        data = json.loads(args[args.index("--metric-data") + 1])
+        for item in data:
+            self.dimensions = {d["Name"]: d["Value"] for d in item["Dimensions"]}
+        return {item["MetricName"]: item["Value"] for item in data}
+
+    def test_sends_both(self):
+        self.report()
+        self.assertEqual(self.metrics(),
+                         {"SstateWanted": 120, "SstateMissed": 20, "BuildSeconds": 3600})
+        self.assertEqual(self.dimensions, {"Release": "wrynose", "Target": "ros-image-core"})
+        self.assertEqual(sorted(self.s3()), ["logs/123/2-retry/build__ci-logs__bitbake.log",
+                                             "logs/123/2-retry/build__ci-logs__local.conf"])
+
+    def test_other_target_and_failed_build(self):
+        self.report(TARGET="zlib-native", BUILD_RC="1")
+        self.assertEqual(len(self.metrics()), 3)
+        self.assertEqual(self.dimensions["Target"], "other")
+
+    def test_no_build_uploads_logs_only(self):
+        for rc in ("", "2", "137"):
+            self.report(BUILD_RC=rc)
+        self.assertEqual(self.metrics(), {})
+        self.assertEqual(len(self.s3()), 2)
+
+    def test_hostile_values(self):
+        log = os.path.join(self.logs, "build__ci-logs__bitbake.log")
+        line = "Sstate summary: Wanted %s Local 0 Mirrors 0 Missed %s Current 0\n"
+        for wanted, missed in (("12345678", "1"), ("1", "12345678"), ("-1", "0"),
+                               ("5", "6"), ("1e3", "0"), ("\u0663", "0")):
+            self.write(log, line % (wanted, missed))
+            self.report(BUILD_SECONDS="999999")
+            self.assertEqual(self.metrics(), {}, (wanted, missed))
+        self.write(log, "x" * 300000)
+        self.report(BUILD_SECONDS="12")
+        self.assertEqual(self.metrics(), {"BuildSeconds": 12})
+
+    def test_links_are_not_uploaded(self):
+        secret = os.path.join(self.host, "secret")
+        os.symlink(secret, os.path.join(self.logs, "link.log"))
+        out = self.report()
+        self.assertIn("1 log files were not uploaded", out)
+        self.assertNotIn("logs/123/2-retry/link.log", self.s3())
+
+    def test_never_outside_a_writing_build_on_main(self):
+        self.run_sync("report", self.logs, rc=2, CACHE_WRITE="0")
+        for env in ({"GITHUB_REF": "refs/pull/1/merge"}, {"GITHUB_EVENT_NAME": "pull_request"},
+                    {"MANIFEST_CHECK": "warm"}, {"MIRROR_ONLY": "1"}):
+            self.report(**env)
+        self.assertEqual(self.calls(), [])
+
+    def test_failures_only_warn(self):
+        self.control(metrics_error=True)
+        out = self.report(STUB_LEAK=ROLE_WRITE)
+        self.assertIn("::warning::cache-sync: metrics not sent", out)
+        self.assertEqual(len(self.s3()), 2)
+        self.control(fail_match="bitbake")
+        out = self.report()
+        self.assertIn("1 log files were not uploaded", out)
+        for env in ({"CI_BUCKET": None}, {"AWS_ROLE_WRITE": None}, {"CI_REGION": "x"},
+                    {"GITHUB_RUN_ID": "../x"}, {"GITHUB_JOB": "a/b"},
+                    {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": "wrong"}):
+            self.assertIn("::warning::", self.report(**env), env)
+
+    def test_spot_notice_skips_or_cuts_off(self):
+        self.control(hang=60)
+        record = os.path.join(self.runner_temp, "spot-interrupted")
+        timer = threading.Timer(3, self.write, (record,))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        started = time.time()
+        out = self.report()
+        self.assertLess(time.time() - started, 40)
+        self.assertIn("cut off", out)
+        before = len(self.calls())
+        self.assertIn("Spot interruption", self.report())
+        self.assertEqual(len(self.calls()), before)
+
+    def test_own_time_limit(self):
+        self.control(hang=60)
+        started = time.time()
+        self.assertIn("cut off", self.report(CACHE_REPORT_TIMEOUT="3"))
+        self.assertLess(time.time() - started, 40)
 
 
 if __name__ == "__main__":
