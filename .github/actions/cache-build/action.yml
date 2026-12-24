@@ -10,6 +10,9 @@
 # CACHE_SESSION_SECONDS, CACHE_DRAIN_TIMEOUT and CROPS_NAME. MIRROR_ONLY=1
 # (T5.5, build.yml only; unset means 0) turns the build into a fetch of every
 # source with only our download mirror, and needs CACHE_WRITE=0 and USE_CDN=0.
+# MANIFEST_CHECK=warm or source (T7.1, build.yml only; unset means none) is a
+# run of the manifest check and needs CACHE_WRITE=0 and MIRROR_ONLY=0. source
+# also needs USE_CDN=0, and copies no sstate in.
 #
 # Time limits: a composite step cannot set timeout-minutes, so the build is
 # limited inside its step. BUILD_LIMIT_SECONDS after the first step bitbake is
@@ -74,6 +77,14 @@ runs:
           [ "$USE_CDN" = 0 ] || die "mirror_only cannot use the Yocto CDN."
           [ "$FETCH_ALL" = 0 ] || die "mirror_only cannot be combined with FETCH_ALL."
           [[ "$TARGET" != *:* ]] || die "mirror_only needs a target with no :do_task suffix."
+        fi
+        [[ "${MANIFEST_CHECK:-none}" =~ ^(none|warm|source)$ ]] || die "MANIFEST_CHECK must be none, warm or source."
+        if [ "${MANIFEST_CHECK:-none}" != none ]; then
+          [ "$CACHE_WRITE" = 0 ] || die "manifest_check cannot write the cache."
+          [ "${MIRROR_ONLY:-0}" = 0 ] || die "manifest_check cannot be combined with mirror_only."
+        fi
+        if [ "${MANIFEST_CHECK:-none}" = source ]; then
+          [ "$USE_CDN" = 0 ] || die "manifest_check=source cannot use the Yocto CDN."
         fi
         [[ "$BUILD_LIMIT_SECONDS" =~ ^[1-9][0-9]{0,5}$ ]] || die "BUILD_LIMIT_SECONDS must be a number of seconds."
         [[ "$BUILD_STOP_GRACE" =~ ^[0-9]{1,5}$ ]] || die "BUILD_STOP_GRACE must be a number of seconds."
@@ -157,6 +168,8 @@ runs:
         CI_BUCKET: ${{ inputs.bucket }}
         AWS_ROLE_READ: ${{ env.CACHE_WRITE != '1' && inputs.read-role || '' }}
         AWS_ROLE_WRITE: ${{ env.CACHE_WRITE == '1' && inputs.write-role || '' }}
+        # The from-source manifest check reads no sstate of ours (T7.1).
+        CACHE_PULL_SSTATE: ${{ env.MANIFEST_CHECK == 'source' && '0' || '1' }}
       run: |
         "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-guard.sh" \
           "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" pull | tee "$RUNNER_TEMP/pull.log"
@@ -169,7 +182,13 @@ runs:
         AWS_ROLE_WRITE: ${{ env.CACHE_WRITE == '1' && inputs.write-role || '' }}
       run: |
         "$GITHUB_WORKSPACE/ouroboros/ci/scripts/spot-guard.sh" \
-          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" hashserv-restore
+          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" hashserv-restore | tee "$RUNNER_TEMP/restore.log"
+        # The two runs of the manifest check must start from the same database
+        # (T7.1). Read before any build code has run.
+        if [ "${MANIFEST_CHECK:-none}" != none ] && [ -f "$CI_HASHSERV_DB" ]; then
+          sum="$(sha256sum < "$CI_HASHSERV_DB")"
+          echo "hash database sha256: ${sum%% *}" | tee -a "$RUNNER_TEMP/restore.log"
+        fi
 
     - name: Start the upload loop
       id: push
@@ -354,7 +373,9 @@ runs:
           build/ci-logs/fetch.log \
           build/ci-logs/local.conf \
           build/ci-logs/bblayers.conf \
-          build/ci-logs/sstate-accounting.tsv
+          build/ci-logs/sstate-accounting.tsv \
+          build/ci-logs/manifest-names.tsv \
+          build/ci-logs/sstate-archives.txt
 
     - name: Upload logs
       if: always() && steps.stage.outcome == 'success'
@@ -463,6 +484,9 @@ runs:
           if [ "${MIRROR_ONLY:-0}" = 1 ]; then
             echo "- Mode: mirror only (T08): fetch sources with only our download mirror allowed; no build"
           fi
+          if [[ "${MANIFEST_CHECK:-none}" =~ ^(warm|source)$ ]]; then
+            echo "- Manifest check (T7.1): $MANIFEST_CHECK build; the lists to compare are in the log artifact"
+          fi
           if [[ "${JOB_STARTED:-}" =~ ^[0-9]+$ ]]; then
             echo "- Time from the first step: $(($(date +%s) - JOB_STARTED)) s"
           fi
@@ -485,7 +509,11 @@ runs:
           echo "- Image: \`$CROPS_IMAGE\`"
           echo
           if [ -f "$RUNNER_TEMP/pull.log" ]; then
-            grep '^cache-sync: pulled' "$RUNNER_TEMP/pull.log" | sed 's/^/    /' || true
+            grep -E '^cache-sync: (pulled|not pulling)' "$RUNNER_TEMP/pull.log" | sed 's/^/    /' || true
+          fi
+          if [ -f "$RUNNER_TEMP/restore.log" ]; then
+            grep -E '^(cache-sync: restored the hash database|hash database sha256:)' "$RUNNER_TEMP/restore.log" |
+              sed 's/^/    /' || true
           fi
           if [ -f "$RUNNER_TEMP/drain.log" ]; then
             grep -E '^cache-sync: uploaded [0-9]+ files' "$RUNNER_TEMP/drain.log" | sed 's/^/    /' || true

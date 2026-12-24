@@ -176,9 +176,11 @@ ouroboros/
   ci/kas/lyrical-wrynose-qemux86-64.lock.yml  commits of the unpinned layers (M5, D33)
   ci/kas/mirrors.yml mirror-cdn.yml    local mirror + hashserv, Yocto CDN (M4)
   ci/kas/cache-write.yml               adds mirror_updates, trusted only (M4)
+  ci/kas/manifest.yml                  records every sstate name of a build (M7, D38)
   ci/kas/fetch-mirror-only.yml         fetch with only our download mirror, for T08 (M5)
   ci/layers/meta-ros-ci/               mirror_updates.bbclass, file:// only (M4);
                                        ci_accounting.bbclass, sstate-accounting.py (M5)
+                                       ci_manifest.bbclass (M7)
   ci/scripts/cache-sync.sh             host-side S3 copy in and upload (M4)
   ci/scripts/cache-sync.py             its file and database helper (M4)
   ci/scripts/check-cache-sync.py       their offline tests (M4)
@@ -235,6 +237,8 @@ ouroboros/
 | `CACHE_SPOT_DRAIN_TIMEOUT`, `CACHE_SPOT_SAVE_TIMEOUT` | workflow (M6, optional) | `25`, `20` | limits on the drain and the database save after a notice |
 | `FETCH_ALL` | workflow (M5) | `1` in the seed, else `0` | after a successful build, fetch every source the target needs |
 | `MIRROR_ONLY` | `build.yml` (M5) | `0`, or `1` for T08 | fetch every source with only our download mirror; forces `CACHE_WRITE=0` and `USE_CDN=0` |
+| `MANIFEST_CHECK` | `build.yml` (M7, T7.1) | `none`, `warm` or `source` | runner check of the manifest list; `warm` and `source` force `CACHE_WRITE=0`; `source` also turns the CDN off and reads no S3 sstate |
+| `CACHE_PULL_SSTATE` | host step (M7) | `1`, or `0` for `source` | whether `cache-sync.sh` copies `sstate/<release>/` in |
 | `BUILD_LIMIT_SECONDS` | workflow (M5) | `10800` | time from the start of the job until bitbake is asked to stop |
 | `BUILD_DEADLINE` | host step (M5) | epoch seconds | that moment, passed into the container |
 | `BUILD_STOP_GRACE` | workflow (M5) | `900` | seconds running tasks get before a second interrupt |

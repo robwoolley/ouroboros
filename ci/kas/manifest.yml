@@ -1,0 +1,22 @@
+# The list of sstate objects a build's task graph refers to (T7.1, D38), for
+# the manifest. Add after the main config on the kas command line:
+#
+#   kas build ci/kas/lyrical-wrynose-qemux86-64.yml:ci/kas/mirrors.yml:ci/kas/manifest.yml
+#
+# bitbake writes ${TOPDIR}/ci-manifest/names.tsv; the record format is at the
+# top of ci_manifest.bbclass. It is separate from cache-write.yml so that a
+# build that writes nothing to the cache can make the list too. Nothing here
+# may change task signatures.
+
+header:
+  version: 14
+
+# A repository entry with no url or path is the checkout that holds this file.
+repos:
+  ouroboros:
+    layers:
+      ci/layers/meta-ros-ci:
+
+local_conf_header:
+  ci-manifest: |
+    INHERIT += "ci_manifest"

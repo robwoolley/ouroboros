@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
-"""write-manifest.py - helper for write-manifest.sh (T5.4). Run it through that.
+"""write-manifest.py - helper for write-manifest.sh (T5.4, T7.1). Run it through that.
 
-It runs on the runner HOST with AWS credentials and lists SSTATE_DIR, which
-untrusted build code wrote. Only names and file types are read: no file is
-opened and no symlink is followed. Objects restored from our mirror are
-symlinks into CI_MIRROR_DIR and are listed under their own name.
+The manifest names every sstate archive the target's task graph refers to
+(D38): all names in the list that ci_manifest.bbclass wrote during the main
+build, plus the archives in SSTATE_DIR. The list is only used if it is complete
+and every local archive is in it; otherwise nothing is uploaded. SSTATE_DIR
+alone is never uploaded: a warm build does not fetch what it does not restore.
+.siginfo files are not listed; the pruner pairs each with its archive.
+
+It runs on the runner HOST with AWS credentials, and the list, the build log and
+SSTATE_DIR were all written where untrusted build code can write (D27). No
+symlink is followed, what is read is bounded, and no task id or name from the
+list is printed. In SSTATE_DIR only names and file types are read: objects
+restored from our mirror are symlinks into CI_MIRROR_DIR and count under their
+own name.
 
 The credential code and the safe directory walking are cache-sync.py's.
 
@@ -17,6 +26,7 @@ import importlib.util
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -39,6 +49,14 @@ SKIP_SUFFIXES = cs.SKIP_SUFFIXES + (".done", ".reused", ".layer")
 OBJECT_PREFIX = "sstate:"
 # No "/": it would add a level to the key.
 BRANCH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
+# As in build.sh.
+TARGET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*(:do_[a-z0-9_]+)?")
+ARCHIVE_SUFFIX = ".tar.zst"
+NUMBER_RE = re.compile(r"[0-9]{1,7}")
+# The list for ros-image-core is a few MiB.
+MAX_LIST = 64 * 1024 ** 2
+# bitbake's siggen.py. Without the server, names are made from taskhashes.
+HASHSERV_WARNING = b"Error contacting Hash Equivalence Server"
 
 
 def say(message):
@@ -60,7 +78,6 @@ class Listing:
 
     def __init__(self):
         self.paths = []
-        self.links = 0
         self.entries = 0
         self.rejected = 0
 
@@ -118,7 +135,6 @@ class Listing:
             self.reject(path, "name outside the allow-list")
         else:
             self.paths.append(path)
-            self.links += link
 
 
 def sstate_parts():
@@ -145,6 +161,102 @@ def list_sstate(parts):
     return listing
 
 
+def open_build_file(parts, cap, what):
+    """A file build code wrote, opened for reading if it is safe to read."""
+    try:
+        dir_fd = cs.open_dir(parts[:-1])
+        try:
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                         dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+    except FileNotFoundError:
+        raise cs.Fatal("%s is missing" % what) from None
+    except (cs.Rejected, OSError):
+        raise cs.Fatal("%s cannot be opened without following a symlink" % what) from None
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or not 0 < info.st_size <= cap:
+        os.close(fd)
+        raise cs.Fatal("%s is not an ordinary file of 1 to %d bytes" % (what, cap))
+    return os.fdopen(fd, "rb")
+
+
+def archive_name(name):
+    """Whether name is an archive path, relative to SSTATE_DIR, that may be listed."""
+    parts = name.split("/")
+    return (len(name) <= 1024 and len(parts) <= cs.MAX_DEPTH + 1
+            and all(cs.NAME_RE.fullmatch(p) and not p.startswith(".") for p in parts)
+            and parts[-1].startswith(OBJECT_PREFIX) and parts[-1].endswith(ARCHIVE_SUFFIX))
+
+
+def parse_list(data):
+    """The names of all phases of one complete build (T7.1, part 1 interface)."""
+    def bad(reason):
+        raise cs.Fatal("the task list cannot be used: " + reason)
+
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        bad("it is not text")
+    if not text.endswith("\n"):
+        bad("its last line is cut short")
+    lines = text[:-1].split("\n")
+    names, finals, begins, completed = set(), [], [], []
+    for number, line in enumerate(lines, 1):
+        fields = line.split("\t")
+        kind, rest = fields[0], fields[1:]
+        if kind in ("initial", "started", "final") and len(rest) == 2 and rest[0] \
+                and archive_name(rest[1]):
+            names.add(rest[1])
+            if kind == "final":
+                finals.append(rest[0])
+        elif kind == "begin" and len(rest) == 1 and NUMBER_RE.fullmatch(rest[0]):
+            begins.append(int(rest[0]))
+        elif kind == "completed" and len(rest) == 3 \
+                and all(NUMBER_RE.fullmatch(f) for f in rest):
+            completed.append((number, [int(f) for f in rest]))
+        elif kind == "error":
+            bad("the class recorded an error at line %d" % number)
+        else:
+            bad("line %d is not a valid record" % number)
+    if len(begins) != 1 or len(completed) != 1 or completed[0][0] != len(lines):
+        bad("it is not one run from 'begin' to 'completed'")
+    failures, interrupted, count = completed[0][1]
+    if failures or interrupted:
+        bad("the build had failed tasks or was interrupted")
+    if not count == begins[0] == len(finals) == len(set(finals)):
+        bad("the number of final names differs from the task count")
+    if not names:
+        bad("it names no sstate object")
+    return names
+
+
+def build_list():
+    """The names from the main build, unless that build cannot vouch for them."""
+    work = cs.under_workdir(os.environ.get("KAS_WORK_DIR")
+                            or os.path.join(cs.env("WORKDIR"), "build"), "KAS_WORK_DIR")
+    with open_build_file(work + ["build", "ci-manifest", "names-build.tsv"],
+                         MAX_LIST, "the task list") as f:
+        data = f.read(MAX_LIST + 1)
+    if len(data) > MAX_LIST:
+        raise cs.Fatal("the task list grew past its size limit")
+    names = parse_list(data)
+    with open_build_file(work + ["ci-logs", "bitbake.log"], cs.MAX_LOG, "the build log") as f:
+        tail, size = b"", 0
+        while True:
+            block = f.read(1024 * 1024)
+            if not block:
+                break
+            size += len(block)
+            if size > cs.MAX_LOG:
+                raise cs.Fatal("the build log grew past its size limit")
+            if HASHSERV_WARNING in tail + block:
+                raise cs.Fatal("the build could not reach the hash equivalence server, "
+                               "so its names may be wrong")
+            tail = (tail + block)[1 - len(HASHSERV_WARNING):]
+    return names
+
+
 def ros_distro(release):
     """ROS_DISTRO, which must be the one in the kas file's include."""
     value = cs.env("ROS_DISTRO")
@@ -163,6 +275,9 @@ def ros_distro(release):
 
 def manifest_key(release):
     distro = ros_distro(release)
+    target = cs.env("TARGET")
+    if len(target) > 200 or not TARGET_RE.fullmatch(target):
+        raise cs.Fatal("TARGET must be a bitbake target name, optionally with a :do_task", 2)
     ref = cs.env("GITHUB_REF")
     branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ""
     if not BRANCH_RE.fullmatch(branch):
@@ -170,7 +285,10 @@ def manifest_key(release):
     run = cs.env("GITHUB_RUN_ID")
     if not re.fullmatch(r"[0-9]{1,20}", run):
         raise cs.Fatal("GITHUB_RUN_ID is not a number", 2)
-    return "manifests/%s/%s/%s/%s.txt.zst" % (release, distro, branch, run)
+    attempt = cs.env("GITHUB_RUN_ATTEMPT")
+    if not re.fullmatch(r"[0-9]{1,6}", attempt):
+        raise cs.Fatal("GITHUB_RUN_ATTEMPT is not a number", 2)
+    return "manifests/%s/%s/%s/%s/%s-%s.txt.zst" % (release, distro, branch, target, run, attempt)
 
 
 def main(argv):
@@ -189,16 +307,26 @@ def main(argv):
     aws = None
     try:
         aws = cs.Aws()  # Checks its settings now; no credentials until run().
+        names = build_list()
         listing = list_sstate(parts)
+        local = {p for p in listing.paths if p.endswith(ARCHIVE_SUFFIX)}
+        if not local:
+            raise cs.Fatal("SSTATE_DIR holds no sstate archive to check the task list against")
+        unlisted = len(local - names)
+        if unlisted:
+            raise cs.Fatal("%d of %d archives in SSTATE_DIR are not in the task list, so the "
+                           "names it was made with are wrong (compare sstate-archives.txt and "
+                           "manifest-names.tsv in the log artifact)" % (unlisted, len(local)))
+        paths = sorted(names | local)
         plain = os.path.join(work, "manifest.txt")
         with open(plain, "x", encoding="ascii") as out:
-            out.writelines(path + "\n" for path in listing.paths)
+            out.writelines(path + "\n" for path in paths)
         packed = plain + ".zst"
         subprocess.run(["zstd", "-q", "-o", packed, "--", plain], env=cs.tool_env(),
                        check=True, timeout=cs.CLI_TIMEOUT)
         aws.run(["s3", "cp", packed, "s3://%s/%s" % (bucket, key), "--only-show-errors"])
-        say("uploaded %s: %d objects (%d symlinks, as from the mirror), %d left out" % (
-            key, len(listing.paths), listing.links, listing.rejected))
+        say("uploaded %s: %d names; SSTATE_DIR has %d of the archives, %d left out" % (
+            key, len(paths), len(local), listing.rejected))
         return 0
     finally:
         if aws:

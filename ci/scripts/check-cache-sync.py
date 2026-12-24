@@ -614,6 +614,19 @@ class Pull(Base):
         self.assertEqual(self.read(os.path.join(self.work, "mirror", "sstate", "aa", "obj")), "12345")
         self.assertTrue(os.path.isfile(os.path.join(self.work, "mirror", "downloads", "src.tar.gz")))
 
+    def test_downloads_only(self):
+        self.put("sstate/wrynose/aa/obj", b"12345")
+        self.put("downloads/src.tar.gz", b"123")
+        out = self.run_sync("pull", CACHE_WRITE="0", CACHE_PULL_SSTATE="0")
+        self.assertIn("not pulling sstate/", out)
+        self.assertEqual(os.listdir(os.path.join(self.work, "mirror", "sstate")), [])
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "mirror", "downloads", "src.tar.gz")))
+        self.assertEqual([c for c in self.calls("s3") if "sstate/" in " ".join(c["args"])], [])
+
+    def test_rejects_a_bad_pull_switch(self):
+        self.run_sync("pull", rc=2, CACHE_PULL_SSTATE="no")
+        self.assertEqual(self.calls("s3"), [])
+
     def test_refuses_a_filled_or_linked_directory(self):
         self.write(os.path.join(self.work, "mirror", "sstate", "old"))
         self.run_sync("pull", rc=2)

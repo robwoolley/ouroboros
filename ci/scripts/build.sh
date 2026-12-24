@@ -27,15 +27,32 @@
 #                  everything the target needs with only our download mirror
 #                  (ci/kas/fetch-mirror-only.yml, T5.5). Needs CACHE_WRITE=0,
 #                  USE_CDN=0, FETCH_ALL=0 and a TARGET with no :do_task suffix.
+#   MANIFEST_CHECK none (default), warm or source: the two runs of the manifest
+#                  check (T7.1), each listing the task graph's sstate names.
+#                  Both need CACHE_WRITE=0 and MIRROR_ONLY=0. warm is otherwise
+#                  a normal build. source builds from source: it needs
+#                  USE_CDN=0, and an empty SSTATE_DIR and CI_MIRROR_DIR/sstate
+#                  (the host then does not copy sstate in). Our download mirror
+#                  and the hash database are used as in any build.
 # The configuration is fixed: META_ROS_URL and META_ROS_REF must be empty, and
 # with CACHE_WRITE=1 no other KAS_* variable may be set.
 #
 # Logs, under fixed names (the host collects them): KAS_WORK_DIR/ci-logs/
 #   kas-checkout.log kas-dump-resolved.yml bitbake.log fetch.log local.conf
 #   bblayers.conf sstate-accounting.tsv
-# The last is written after the build's bitbake run, whatever its exit code
-# (T5.3; not with MIRROR_ONLY=1, nor once the Spot flag is up). Build code can
-# write any of them.
+# sstate-accounting.tsv is written after the build's bitbake run, whatever its
+# exit code (T5.3; not with MIRROR_ONLY=1, nor once the Spot flag is up). Build
+# code can write any of them.
+#
+# The manifest (T7.1, D38). With CACHE_WRITE=1 or a MANIFEST_CHECK,
+# ci/kas/manifest.yml is added, and bitbake lists the sstate names in
+# KAS_WORK_DIR/build/ci-manifest/names.tsv. That directory is removed first.
+# After a successful main build the list is renamed names-build.tsv, before the
+# FETCH_ALL run can add to it; after any other end there is no names-build.tsv.
+# write-manifest.py reads it, and bitbake.log. Two more logs are then written,
+# on the same terms as the accounting, for comparing builds:
+#   manifest-names.tsv  names.tsv without its task ids, which are build paths
+#   sstate-archives.txt the archives in SSTATE_DIR, relative to it
 #
 # Exit codes (spec section 3.5): 0 success, 1 build failure, 2 config or setup
 # error. A build stopped by a signal is reported as 2, never as 1, so that the
@@ -51,6 +68,7 @@ BUILD_DEADLINE="${BUILD_DEADLINE:-}"
 BUILD_STOP_GRACE="${BUILD_STOP_GRACE:-900}"
 SPOT_GRACE="${SPOT_GRACE:-15}"
 MIRROR_ONLY="${MIRROR_ONLY:-0}"
+MANIFEST_CHECK="${MANIFEST_CHECK:-none}"
 kas_dir=ouroboros/ci/kas
 
 fail() { echo "::error::build.sh: $2"; exit "$1"; }
@@ -71,6 +89,18 @@ if [ "$MIRROR_ONLY" = 1 ]; then
     [ "$USE_CDN" = 0 ] || fail 2 "MIRROR_ONLY=1 needs USE_CDN=0"
     [ "$FETCH_ALL" = 0 ] || fail 2 "MIRROR_ONLY=1 needs FETCH_ALL=0"
     [[ "$TARGET" != *:* ]] || fail 2 "MIRROR_ONLY=1 needs a TARGET with no :do_task suffix"
+fi
+[[ "$MANIFEST_CHECK" =~ ^(none|warm|source)$ ]] || fail 2 "MANIFEST_CHECK must be none, warm or source"
+if [ "$MANIFEST_CHECK" != none ]; then
+    [ "$CACHE_WRITE" = 0 ] || fail 2 "MANIFEST_CHECK needs CACHE_WRITE=0"
+    [ "$MIRROR_ONLY" = 0 ] || fail 2 "MANIFEST_CHECK needs MIRROR_ONLY=0"
+fi
+if [ "$MANIFEST_CHECK" = source ]; then
+    [ "$USE_CDN" = 0 ] || fail 2 "MANIFEST_CHECK=source needs USE_CDN=0"
+fi
+manifest=0
+if [ "$CACHE_WRITE" = 1 ] || [ "$MANIFEST_CHECK" != none ]; then
+    manifest=1
 fi
 
 # Only the pinned configuration is built. What main writes to the cache is
@@ -112,11 +142,27 @@ config="$kas_dir/lyrical-wrynose-qemux86-64.yml:$kas_dir/mirrors.yml"
 [ "$USE_CDN" = 1 ] && config+=":$kas_dir/mirror-cdn.yml"
 [ "$CACHE_WRITE" = 1 ] && config+=":$kas_dir/cache-write.yml"
 [ "$MIRROR_ONLY" = 1 ] && config+=":$kas_dir/fetch-mirror-only.yml"
+[ "$manifest" = 1 ] && config+=":$kas_dir/manifest.yml"
 [ -f "$kas_dir/lyrical-wrynose-qemux86-64.yml" ] || fail 2 "run this from WORKDIR, which holds the ouroboros checkout"
 
 mkdir -p "$KAS_WORK_DIR" "$DL_DIR" "$SSTATE_DIR" "$LOGDIR" || fail 2 "cannot create the build directories"
 accounting="$LOGDIR/sstate-accounting.tsv"
 rm -f -- "$accounting"
+
+# bitbake only appends to its list, so one left by an earlier run must go. Every
+# run removes it, so that a build that fails leaves no names-build.tsv.
+manifest_dir="$KAS_WORK_DIR/build/ci-manifest"
+names_log="$LOGDIR/manifest-names.tsv"
+archives_log="$LOGDIR/sstate-archives.txt"
+rm -rf -- "$manifest_dir" "$names_log" "$archives_log" ||
+    fail 2 "cannot remove an earlier run's task list"
+
+# A from-source check that found any sstate would prove nothing.
+if [ "$MANIFEST_CHECK" = source ]; then
+    for dir in "$SSTATE_DIR" "$CI_MIRROR_DIR/sstate"; do
+        [ -z "$(ls -A -- "$dir" 2>/dev/null)" ] || fail 2 "MANIFEST_CHECK=source: $dir is not empty"
+    done
+fi
 
 # The fragment's own DL_DIR and TMPDIR: files or stamps left there would let a
 # fetch pass without the mirror.
@@ -125,7 +171,7 @@ if [ "$MIRROR_ONLY" = 1 ]; then
     rm -rf -- "$fetch_only" || fail 2 "cannot remove $fetch_only"
 fi
 
-echo "target: $TARGET  cache write: $CACHE_WRITE  Yocto CDN: $USE_CDN  mirror only: $MIRROR_ONLY"
+echo "target: $TARGET  cache write: $CACHE_WRITE  Yocto CDN: $USE_CDN  mirror only: $MIRROR_ONLY  manifest check: $MANIFEST_CHECK"
 echo "kas configuration: $config"
 
 echo "::group::kas checkout"
@@ -219,6 +265,40 @@ account() {
         echo "::warning::sstate accounting failed"
 }
 
+# What the manifest check compares (T7.1), for the log artifact, which is
+# public. Only records of the known forms are copied, and never a task id:
+# those hold build paths. Like the accounting, it never changes the exit code.
+manifest_lists() {
+    local list="$manifest_dir/names.tsv"
+    rm -f -- "$names_log" "$archives_log"
+    [ ! -e "$spot_flag" ] || return 0
+    if [ -f "$list" ] && [ ! -L "$list" ]; then
+        # shellcheck disable=SC2016  # an awk program
+        timeout --kill-after=10 300 awk -F '\t' '
+            /^begin\t[0-9]+$/ || /^completed\t[0-9]+\t[0-9]+\t[0-9]+$/ { print; next }
+            $1 == "error" { print "error"; next }
+            /^(initial|started|final)\t/ && NF == 3 &&
+                $3 ~ /^([A-Za-z0-9_][A-Za-z0-9._+-]*\/)*sstate:[^\/ ]+\.tar\.zst$/ { print $1 "\t" $3; next }
+            $0 != "" { bad++ }
+            END { if (bad) print "rejected\t" bad }
+        ' "$list" > "$names_log" || echo "::warning::could not copy the task list to the logs"
+    else
+        echo "::warning::bitbake left no task list"
+    fi
+    timeout --kill-after=10 300 find "$SSTATE_DIR" \( -type f -o -type l \) \
+        -name 'sstate:*.tar.zst' -printf '%P\n' | LC_ALL=C sort > "$archives_log" ||
+        echo "::warning::could not list the sstate archives"
+}
+
+# Set the main build's list aside: the FETCH_ALL run appends one of its own.
+keep_list() {
+    local list="$manifest_dir/names.tsv"
+    if [ -f "$list" ] && [ ! -L "$list" ] && mv -fT -- "$list" "$manifest_dir/names-build.tsv"; then
+        return 0
+    fi
+    echo "::warning::no task list from the build, so there can be no manifest"
+}
+
 # uninative.bbclass only warns when its tarball is not in the mirror, so a
 # fetch that passed has to be checked for it (T5.5). Both the warning and the
 # tarball in the fresh DL_DIR are looked at.
@@ -239,7 +319,10 @@ fi
 
 bitbake_step bitbake.log "$TARGET"
 account
+[ "$manifest" = 0 ] || manifest_lists
 finish "bitbake $TARGET"
+# Only reached after a successful build.
+[ "$manifest" = 0 ] || keep_list
 
 if [ "$FETCH_ALL" = 1 ]; then
     # -k: one unreachable source must not stop the rest being mirrored.
