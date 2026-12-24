@@ -20,8 +20,8 @@ You build and maintain the ouroboros GitHub Actions workflows.
 - No `pull_request_target`. Inputs go through `env:` and are validated in
   the script; never put `${{ }}` expressions inside `run:`.
 - Build steps call `ci/scripts/crops-run.sh`; never use the `container:` key.
-- Every build job writes a job summary; logs go to artifacts (M1) and S3
-  `logs/<run-id>/` (from M5).
+- Every build job writes a job summary; logs go to artifacts (M1), and from
+  M7 also to S3 `logs/<run-id>/`, from cache-writing jobs on `main` only (D42).
 - Exit codes from spec 3.5; exit 75 triggers one retry on
   `ouroboros-ondemand`.
 
