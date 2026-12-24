@@ -1,6 +1,6 @@
 {
   "updated": "2026-12-24",
-  "current_milestone": "M6",
+  "current_milestone": "M7",
   "milestones": [
     {"id": "M0", "title": "Workspace and guardrails", "status": "done",
      "tasks": [
@@ -67,7 +67,14 @@
        {"id": "T6.5", "title": "Interruption test", "status": "done"},
        {"id": "T6.6", "title": "Verify M6", "status": "done"}
      ]},
-    {"id": "M7", "title": "Cache ops", "status": "todo", "tasks": []},
+    {"id": "M7", "title": "Cache ops", "status": "in_progress", "tasks": [
+       {"id": "T7.1", "title": "Target in the manifest key", "status": "todo"},
+       {"id": "T7.2", "title": "Pruner", "status": "todo"},
+       {"id": "T7.3", "title": "Prune workflow", "status": "todo"},
+       {"id": "T7.4", "title": "Dry run and first real prune", "status": "todo"},
+       {"id": "T7.5", "title": "Metrics, logs and size alarm", "status": "todo"},
+       {"id": "T7.6", "title": "Verify M7", "status": "todo"}
+     ]},
     {"id": "M8", "title": "Expand", "status": "todo", "tasks": []}
   ],
   "tests": {

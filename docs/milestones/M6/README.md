@@ -118,5 +118,5 @@ cache copy, parsing, fetch pass or upload, a cancelled run, `seed-retry`, an
 interrupted writing seed, a lost runner, and a retry waiting on the build queue
 or the on-demand cap.
 
-The sandbox resources, including the FIS stack, are still in place; whether to
-destroy any of them now (spec 7.2) is not yet decided.
+Afterwards, with Rob's OK, the FIS stack was destroyed (4 resources, sandbox).
+The other sandbox stacks stay, because M7 needs them.
