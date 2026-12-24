@@ -6,7 +6,7 @@
 # A delete removes S3 objects for good and needs Rob's OK every time (spec 7.3,
 # D40). It names a successful dry run of this workflow and the sha256 of the
 # delete list that was approved, copied from that run's summary by the person
-# dispatching:
+# dispatching. The dry run may be at most 7 days old:
 #   gh workflow run sstate-prune.yml --ref main -f dry_run_id=ID -f delete_list_sha256=HEX
 # Start a new dispatch to try again: a re-run of a delete is refused.
 #
@@ -77,6 +77,11 @@ jobs:
           # Mask first so that a failed check below cannot leak the value.
           echo "::add-mask::$BUCKET"
           echo "::add-mask::$ROLE_ARN"
+          # The account ID too: the credentials action masks it only when it
+          # exports credentials to the environment, which it does not here.
+          if [[ "$ROLE_ARN" =~ :([0-9]{12}): ]]; then
+            echo "::add-mask::${BASH_REMATCH[1]}"
+          fi
           [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || fail "CI_BUCKET is not a valid bucket name."
           [[ "$REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || fail "CI_REGION is not a valid region name."
           [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]] || fail "AWS_ROLE_PRUNE is not a valid role ARN."
@@ -131,10 +136,18 @@ jobs:
           event="$(field .event)"
           [ "$event" = schedule ] || [ "$event" = workflow_dispatch ] ||
             fail "The named run is not acceptable: its event is neither schedule nor workflow_dispatch."
+          # A list is approved soon after its dry run, or not at all. The time is
+          # that of the latest attempt, whose report is used.
+          started="$(field .run_started_at)"
+          [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+            fail "The named run has no start time."
+          started="$(date -u -d "$started" +%s)" || fail "The named run has no start time."
+          [ $(($(date -u +%s) - started)) -le $((7 * 86400)) ] ||
+            fail "The named dry run is older than 7 days: make a new one."
           # A tag can be called main too: the commit that ran must be on main.
           sha="$(field .head_sha)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "The named run has no commit."
-          relation="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" --jq .status)" ||
+          relation="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...refs/heads/main" --jq .status)" ||
             fail "The named run's commit cannot be compared with main."
           [ "$relation" = identical ] || [ "$relation" = ahead ] || fail "The named run's commit is not on main."
           # The API describes the latest attempt; take that attempt's report.
@@ -157,7 +170,10 @@ jobs:
           echo "dry run $DRY_RUN_ID, attempt $attempt: verified"
 
       # Just before the script: the role's sessions last at most an hour.
+      # The credentials are step outputs, not job environment, so that only the
+      # Prune step gets them.
       - name: Assume the prune role through OIDC
+        id: aws
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_PRUNE }}
@@ -165,7 +181,8 @@ jobs:
           audience: sts.amazonaws.com
           role-session-name: ouroboros-prune-${{ github.run_id }}
           role-duration-seconds: 3600
-          mask-aws-account-id: true
+          output-env-credentials: false
+          output-credentials: true
           # Fail fast on a refusal; the default retries 12 times (about 3 minutes).
           retry-max-attempts: 2
 
@@ -175,6 +192,9 @@ jobs:
         env:
           CI_BUCKET: ${{ secrets.CI_BUCKET }}
           CI_REGION: ${{ vars.CI_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
           MODE: ${{ steps.config.outputs.mode }}
           DRY_RUN_ID: ${{ inputs.dry_run_id }}
           # From the person dispatching only, never from the downloaded report.
@@ -195,8 +215,14 @@ jobs:
         run: |
           {
             echo
-            echo "This is dry run $GITHUB_RUN_ID. Deleting its list needs Rob's OK (spec 7.3): dispatch"
-            echo "sstate-prune.yml on main with that run ID and the delete list's sha256 shown above."
+            echo "This is dry run $GITHUB_RUN_ID. Before asking to delete its list, download delete-list.txt,"
+            echo "check that its sha256 is the one shown above, and read it:"
+            echo
+            echo "    gh run download $GITHUB_RUN_ID --name sstate-prune-report-$GITHUB_RUN_ATTEMPT --dir prune-report"
+            echo "    sha256sum prune-report/delete-list.txt"
+            echo
+            echo "Deleting needs Rob's OK (spec 7.3): within 7 days, dispatch sstate-prune.yml on main with that"
+            echo "run ID and that sha256."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the report

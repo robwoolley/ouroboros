@@ -288,7 +288,8 @@ release's objects would go. It also refuses if the recent image manifests name
 nothing that is in the cache, checked for native (`universal/`) and other
 objects separately when both are named. The scheduled run is a dry
 run; a delete names a dry run and the sha256 of the
-list Rob approved, stays within that list and needs Rob's OK. Its report goes to the job summary and an artifact.
+list Rob approved, stays within that
+list and needs Rob's OK. The dry run must be no more than 7 days old. Its report goes to the job summary and an artifact.
 Manifests expire after 180 days, so a target not built in that time loses this
 protection (D44).
 

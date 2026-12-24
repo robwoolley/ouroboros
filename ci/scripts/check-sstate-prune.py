@@ -726,9 +726,10 @@ with open(os.path.join(root, "calls.jsonl"), "a") as log:
     log.write(json.dumps(args) + "\n")
 with open(os.path.join(root, "stub.json")) as f:
     stub = json.load(f)
-if args[0] == "api" and "/actions/runs/" in args[1] and stub["run"]:
+api = "repos/robwoolley/ouroboros/"
+if args[:2] == ["api", api + "actions/runs/4242"] and stub["run"]:
     print(json.dumps(stub["run"]))
-elif args[0] == "api" and "/compare/" in args[1] and stub["compare"]:
+elif args[:2] == ["api", api + "compare/" + "a" * 40 + "...refs/heads/main"] and stub["compare"]:
     print(stub["compare"])
 elif args[:2] == ["run", "download"]:
     source = os.path.join(root, "artifacts", args[args.index("--name") + 1])
@@ -757,6 +758,12 @@ def run_block(step):
     return "\n".join(body)
 
 
+def ago(**kwargs):
+    """That long ago, as the API writes a time."""
+    when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(**kwargs)
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class WorkflowTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="check-prune-workflow-")
@@ -771,7 +778,7 @@ class WorkflowTest(unittest.TestCase):
             "id": 4242, "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
             "path": ".github/workflows/sstate-prune.yml", "head_branch": "main",
             "status": "completed", "conclusion": "success", "event": "schedule",
-            "head_sha": "a" * 40, "run_attempt": 2}
+            "head_sha": "a" * 40, "run_attempt": 2, "run_started_at": ago(hours=1)}
         self.compare = "ahead"
 
     def bash(self, step, env):
@@ -830,6 +837,16 @@ class WorkflowTest(unittest.TestCase):
         self.run_answer = None
         self.refused()
 
+    def test_the_age_of_the_dry_run(self):
+        self.run_answer["run_started_at"] = ago(days=6, hours=23)
+        code, output, _ = self.origin()
+        self.assertEqual(code, 0, output)
+        for started in (ago(days=7, minutes=1), ago(days=29), None, "", "yesterday",
+                        "2026-13-40T00:00:00Z"):
+            with self.subTest(started=started):
+                self.run_answer["run_started_at"] = started
+                self.refused()
+
     def test_a_commit_that_is_not_on_main(self):
         for compare in ("behind", "diverged", ""):
             with self.subTest(compare=compare):
@@ -876,6 +893,21 @@ class WorkflowTest(unittest.TestCase):
                 code, output, outputs = self.config(**kwargs)
                 self.assertEqual((code, outputs), (2, {}), output)
 
+    def test_the_account_id_is_masked(self):
+        _, output, _ = self.config()
+        self.assertIn("::add-mask::" + "0" * 12 + "\n", output)
+
+    def test_how_to_delete(self):
+        summary = os.path.join(self.tmp, "summary")
+        code, output, _ = self.bash("How to delete this list", {
+            "GITHUB_STEP_SUMMARY": summary, "GITHUB_RUN_ID": "77", "GITHUB_RUN_ATTEMPT": "2"})
+        self.assertEqual(code, 0, output)
+        with open(summary, encoding="utf-8") as f:
+            text = f.read()
+        for part in ("gh run download 77 --name sstate-prune-report-2 ",
+                     "sha256sum prune-report/delete-list.txt", "within 7 days"):
+            self.assertIn(part, text)
+
     def test_the_arguments_of_the_script(self):
         python = os.path.join(self.tmp, "bin", "python3")
         with open(python, "w", encoding="ascii") as f:
@@ -896,6 +928,9 @@ class WorkflowTest(unittest.TestCase):
         with open(os.path.join(os.path.dirname(WORKFLOW), "build.yml"), encoding="utf-8") as f:
             self.assertIn("'cache-wrynose'", f.read())
         for line in (
+                "    if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main'",
+                "          output-env-credentials: false",
+                "          output-credentials: true",
                 "      group: ${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || "
                 "format('cache-skipped-{0}', github.run_id) }}",
                 "      cancel-in-progress: false",
@@ -905,6 +940,13 @@ class WorkflowTest(unittest.TestCase):
                 "          name: sstate-prune-report-${{ github.run_attempt }}"):
             self.assertIn("\n" + line + "\n", text)
         self.assertEqual(text.count("PRUNE_VERIFIED_RUN_ID:"), 1)
+        # The credentials reach the Prune step and no other.
+        prune = text.split("\n      - name: Prune\n")[1].split("\n      - name: ")[0]
+        for name in ("access-key-id", "secret-access-key", "session-token"):
+            line = "          AWS_%s: ${{ steps.aws.outputs.aws-%s }}\n" % (
+                name.upper().replace("-", "_"), name)
+            self.assertIn(line, prune)
+            self.assertEqual(text.count("steps.aws.outputs.aws-" + name), 1)
         self.assertEqual(text.count("inputs.delete_list_sha256"), 2)
         self.assertNotIn("continue-on-error", text)
 
