@@ -467,6 +467,28 @@ stale
 check "stopped at the limit" run 1 "${writing[@]}" BUILD_DEADLINE="$(($(date +%s) + 3600))" STUB_LIMIT=1
 check "leaves no names-build.tsv either" test ! -e "$main_list"
 check "but its names are in the logs" test -s "$names_log"
+check "and no list of archives" test ! -e "$archives_log"
+# A partial from-source build must not leave what the check compares against.
+clean_sstate
+for bad in STUB_BITBAKE_RC=1 STUB_BITBAKE_RC=137 STUB_LIMIT=1; do
+    clean_sstate
+    stale
+    want=1
+    [[ "$bad" != STUB_BITBAKE_RC=137 ]] || want=2
+    check "a from-source check ending with $bad" run "$want" MANIFEST_CHECK=source USE_CDN=0 STUB_MANIFEST=1 \
+        BUILD_DEADLINE="$(($(date +%s) + 3600))" "$bad"
+    check "has its archives in SSTATE_DIR" test -n "$(find "$work/cache/sstate" -name '*.tar.zst')"
+    check "but no list of them ($bad)" test ! -e "$archives_log"
+done
+# Names of another form are counted, not copied.
+clean_sstate
+mkdir -p "$work/cache/sstate/.hidden" "$work/cache/sstate/cc"
+: > "$work/cache/sstate/.hidden/sstate:h.tar.zst"
+: > "$work/cache/sstate/cc/sstate:a b.tar.zst"
+check "a build with odd archive names passes" run 0 CACHE_WRITE=1 USE_CDN=0 STUB_MANIFEST=1
+check "they are counted, not listed" test "$(cat "$archives_log")" = \
+    $'bb/sstate:b.tar.zst\nuniversal/aa/sstate:a:x+1.tar.zst\nrejected\t2'
+clean_sstate
 stale
 raise
 check "not started for the Spot flag" run 1 "${writing[@]}"

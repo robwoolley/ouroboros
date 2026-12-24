@@ -371,7 +371,14 @@ class ManifestTest(unittest.TestCase):
             "repeated tid": begin.replace("1", "2") + final + final +
                             completed.replace("\t1\n", "\t2\n"),
             "counts differ": begin.replace("1", "2") + initial + final + completed,
-            "no tasks": self.records([]),
+            "no tasks, one record": "begin\t0\ninitial\tt\t%s\ncompleted\t0\t0\t0\n" % name,
+            "no tasks, cut short": "begin\t0\ncompleted\t0\t0\t0",
+            "no tasks, no completed": "begin\t0\n",
+            "no tasks, no begin": "completed\t0\t0\t0\n",
+            "no tasks, failed": self.records([], end="1\t0"),
+            "no tasks, interrupted": self.records([], end="0\t1"),
+            "no tasks, two runs": self.records([]) * 2,
+            "no tasks, error": self.records([]) + "error\tOSError\n",
             "unknown record": begin + initial + final + "note\tx\n" + completed,
             "empty line": begin + "\n" + final + completed,
             "extra field": begin + initial.replace("\n", "\tx\n") + final + completed,
@@ -433,13 +440,38 @@ class ManifestTest(unittest.TestCase):
                     with self.assertRaisesRegex(module.cs.Fatal, "1 to 10 bytes"):
                         module.build_list()
 
-    def test_hash_server_warning(self):
+    def test_no_setscene_task(self):
+        self.write_list(self.records([]))
+        code, output = self.run_script(TARGET="zlib-native:do_fetch")
+        self.assertEqual(code, 0, output)
+        self.assertIn("::warning::write-manifest: no manifest", output)
+        self.assert_nothing_uploaded()
+        # The other checks still apply.
+        self.write(self.log, "WARNING: Disabling uninative\n")
+        self.assert_refused("uninative")
+        os.unlink(self.log)
+        self.assert_refused("the build log is missing")
+        self.write(self.log, "ok\n")
         self.put("sstate:a.tar.zst")
-        warning = "WARNING: Error contacting Hash Equivalence Server host:1: timed out\n"
-        # The second puts it across a read boundary.
-        for before in ("", "x" * (1024 * 1024 - 20)):
-            self.write(self.log, before + warning)
-            self.assert_refused("hash equivalence server")
+        self.assert_refused("1 of 1 archives")
+
+    def test_log_warnings(self):
+        self.put("sstate:a.tar.zst")
+        cases = (
+            ("WARNING: Error contacting Hash Equivalence Server host:1: timed out\n",
+             "hash equivalence server"),
+            ("WARNING: Disabling uninative as unable to fetch uninative tarball: x\n",
+             "without uninative"),
+            ("WARNING: Your host glibc version (9) is newer than that in uninative (8). "
+             "Disabling uninative so that sstate is not corrupted.\n", "without uninative"),
+            ("WARNING: ci_manifest: the task list is incomplete: KeyError('x')\n",
+             "says the task list is incomplete"))
+        for warning, reason in cases:
+            # The second puts it across a read boundary.
+            for before in ("", "x" * (1024 * 1024 - 20)):
+                with self.subTest(reason, offset=len(before)):
+                    self.write(self.log, before + warning)
+                    self.assert_refused(reason)
 
     def test_upload_failure(self):
         self.put("sstate:a.tar.zst")
