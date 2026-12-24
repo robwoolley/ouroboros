@@ -5,7 +5,10 @@ Usage (run with python3 -I -B):
   sstate-prune.py --out DIR
       dry run: lists and reads, never calls delete.
   sstate-prune.py --out DIR --delete --dry-run-id ID --dry-run-dir DIR
+                  --delete-list-sha256 HEX
       deletes only what is both in that dry run's list and still deletable now.
+      HEX is the list's digest as approved, from that dry run's summary; a list
+      with another digest is refused.
 
 Environment:
   CI_BUCKET, CI_REGION, YOCTO_RELEASE
@@ -19,7 +22,8 @@ Environment:
       GITHUB_STEP_SUMMARY, RUNNER_TEMP
 
 Writes in --out (new or empty): report.json, summary.md, and delete-list.txt
-(a successful dry run) or deleted.txt (a delete run that reached its deletes).
+(a successful dry run), or attempted.txt and deleted.txt (a delete run that
+reached its deletes). attempted.txt gets each batch before it is sent.
 
 There is no versioning, so every doubt is a refusal (D39), and no option changes
 the keep rules. Exit codes (spec 3.5): 0 success; 1 refused or failed (see
@@ -347,9 +351,15 @@ def check_refusals(manifests, plan, now):
     if not images:
         raise Refused("no complete %s manifest from the last 30 days" % IMAGE_TARGET)
     # A wrong mapping of names to keys would make everything look unreferenced,
-    # and the half rule would miss it while most objects are young.
-    if not any(name in plan.pairs for m in images for name in m.names):
-        raise Refused("no object the recent %s manifests name is in the cache" % IMAGE_TARGET)
+    # and the half rule would miss it while most objects are young. Native
+    # names (universal/) and the others are mapped apart, so each kind that is
+    # named needs a match of its own.
+    named = set().union(*(m.names for m in images))
+    for kind, names in (("universal/", {n for n in named if n.startswith("universal/")}),
+                        ("other", {n for n in named if not n.startswith("universal/")})):
+        if names and not any(name in plan.pairs for name in names):
+            raise Refused("no %s object the recent %s manifests name is in the cache"
+                          % (kind, IMAGE_TARGET))
     recognised = sum(len(keys) for keys in plan.pairs.values())
     going = sum(len(keys) for keys in plan.candidates)
     if 2 * going > recognised:
@@ -370,8 +380,8 @@ def read_bounded(path, cap, what):
     return data
 
 
-def read_dry_run(directory, run_id, release):
-    """The keys that dry run listed."""
+def read_dry_run(directory, run_id, release, approved):
+    """The keys that dry run listed, if they are the list that was approved."""
     try:
         report = json.loads(read_bounded(os.path.join(directory, "report.json"),
                                          MAX_PLAIN, "report.json"))
@@ -384,7 +394,10 @@ def read_dry_run(directory, run_id, release):
         raise Refused("the dry run's report.json is malformed") from None
     data = read_bounded(os.path.join(directory, "delete-list.txt"),
                         MAX_DELETE_LIST, "delete-list.txt")
-    if hashlib.sha256(data).hexdigest() != digest or (data and not data.endswith(b"\n")):
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != approved:
+        raise Refused("the dry run's delete list is not the approved one")
+    if actual != digest or (data and not data.endswith(b"\n")):
         raise Refused("the dry run's delete list does not match its report")
     keys = data.decode("ascii", "replace").split("\n")[:-1]
     prefix = "sstate/%s/" % release
@@ -412,6 +425,11 @@ def markdown(report):
     lines = ["## sstate prune: %s, %s, %s" % (report["release"], report["mode"], report["status"]), ""]
     if report["reason"]:
         lines += ["**Nothing more is deleted:** %s" % report["reason"].replace("`", "'"), ""]
+    if report["delete_list"]:
+        lines += ["Delete list: count %d, sha256 `%s`" % (report["delete_list"]["count"],
+                                                        report["delete_list"]["sha256"]), ""]
+    if report["approved_sha256"]:
+        lines += ["Approved delete list: sha256 `%s`" % report["approved_sha256"], ""]
     if report["counts"]:
         labels = (("total", "in the cache"), ("referenced", "kept: named by a kept manifest"),
                   ("young", "kept: unnamed but not over 14 days old"),
@@ -456,7 +474,8 @@ def prune(aws, args, report, work):
     prefix = "sstate/%s/" % release
     listed_in_dry_run = None
     if args.delete:
-        listed_in_dry_run = read_dry_run(args.dry_run_dir, args.dry_run_id, release)
+        listed_in_dry_run = read_dry_run(args.dry_run_dir, args.dry_run_id, release,
+                                         args.delete_list_sha256)
     # Objects first: a manifest that arrives meanwhile is then still read.
     listed = aws.list(prefix)
     manifests = read_manifests(aws, release, work)
@@ -478,6 +497,8 @@ def prune(aws, args, report, work):
         report["delete_list"] = {"file": "delete-list.txt", "count": data.count(b"\n"),
                                  "sha256": hashlib.sha256(data).hexdigest()}
         say("dry run: %d of %d objects would be deleted" % (data.count(b"\n"), len(listed)))
+        say("delete list: count %d, sha256 %s" % (report["delete_list"]["count"],
+                                                  report["delete_list"]["sha256"]))
         return
 
     # A pair goes only if the dry run listed every part of it that is there now.
@@ -489,8 +510,13 @@ def prune(aws, args, report, work):
     done = []
     report["counts"]["deleted"] = plan.tally(done)
     say("deleting %d objects" % total)
-    with open(os.path.join(args.out, "deleted.txt"), "x", encoding="ascii") as log:
+    with open(os.path.join(args.out, "attempted.txt"), "x", encoding="ascii") as tried, \
+            open(os.path.join(args.out, "deleted.txt"), "x", encoding="ascii") as log:
         for batch in batches(going):
+            # On disk first: a failed or killed call leaves its batch in doubt.
+            tried.writelines(k + "\n" for k in batch)
+            tried.flush()
+            os.fsync(tried.fileno())
             good, bad = aws.delete(batch)
             done += good
             log.writelines(k + "\n" for k in good)
@@ -507,12 +533,17 @@ def parse_args(argv):
     parser.add_argument("--delete", action="store_true")
     parser.add_argument("--dry-run-id")
     parser.add_argument("--dry-run-dir")
+    parser.add_argument("--delete-list-sha256")
     args = parser.parse_args(argv)
-    if args.delete != (args.dry_run_id is not None) or args.delete != (args.dry_run_dir is not None):
-        raise cs.Fatal("--delete, --dry-run-id and --dry-run-dir go together", 2)
+    if any(args.delete != (value is not None) for value in
+           (args.dry_run_id, args.dry_run_dir, args.delete_list_sha256)):
+        raise cs.Fatal("--delete, --dry-run-id, --dry-run-dir and --delete-list-sha256 "
+                       "go together", 2)
     if args.delete:
         if not re.fullmatch(r"[0-9]{1,20}", args.dry_run_id):
             raise cs.Fatal("--dry-run-id is not a run ID", 2)
+        if not re.fullmatch(r"[0-9a-f]{64}", args.delete_list_sha256):
+            raise cs.Fatal("--delete-list-sha256 is not 64 lower-case hex digits", 2)
         if (os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
                 or os.environ.get("GITHUB_REF") != "refs/heads/main"):
             raise cs.Fatal("a delete runs only from a manual dispatch on main", 2)
@@ -552,7 +583,7 @@ def main(argv):
         "schema": 1, "mode": "delete" if args.delete else "dry-run", "status": "failed",
         "reason": "the run did not finish", "release": release,
         "run_id": run["GITHUB_RUN_ID"], "run_attempt": run["GITHUB_RUN_ATTEMPT"],
-        "dry_run_id": args.dry_run_id,
+        "dry_run_id": args.dry_run_id, "approved_sha256": args.delete_list_sha256,
         "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "counts": None, "manifests": None, "delete_list": None}
     work = tempfile.mkdtemp(prefix="sstate-prune-", dir=os.environ.get("RUNNER_TEMP") or None)
