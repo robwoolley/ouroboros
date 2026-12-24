@@ -79,11 +79,11 @@ D35 to D37 in [decisions.md](../../decisions.md) were accepted on 2026-12-23.
 
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
-| T6.1 Watcher and clean stop | spot-resilience, workflows (`bb-limit.sh`) | in progress | [T6.1](T6.1-watcher-and-stop.md) |
-| T6.2 Upload and save after an interruption | workflows | in progress | [T6.2](T6.2-save-after-interruption.md) |
-| T6.3 Retry on on-demand | workflows | in progress | [T6.3](T6.3-retry.md) |
-| T6.4 FIS experiment | infra | in progress | [T6.4](T6.4-fis.md) |
-| T6.5 Interruption test | orchestrator | todo | [T6.5](T6.5-interruption-test.md) |
+| T6.1 Watcher and clean stop | spot-resilience, workflows (`bb-limit.sh`) | done | [T6.1](T6.1-watcher-and-stop.md) |
+| T6.2 Upload and save after an interruption | workflows | done | [T6.2](T6.2-save-after-interruption.md) |
+| T6.3 Retry on on-demand | workflows | done | [T6.3](T6.3-retry.md) |
+| T6.4 FIS experiment | infra | done | [T6.4](T6.4-fis.md) |
+| T6.5 Interruption test | orchestrator | done | [T6.5](T6.5-interruption-test.md) |
 | T6.6 Verify M6 | verifier | todo | [T6.6](T6.6-verify.md) |
 
 Order: T6.1, then T6.2 and T6.3; T6.4 at any time; T6.5 after all four.
@@ -91,5 +91,6 @@ Order: T6.1, then T6.2 and T6.3; T6.4 at any time; T6.5 after all four.
 ## Implementation
 
 T6.1 to T6.3 are written and tested offline; one `zlib-native` run on a runner
-(51452955014) passed with no interruption. No interruption has happened yet:
-that is T6.5.
+(51452955014) passed with no interruption. The interruption test (T6.5) passed at the first
+attempt: the job reported 75 and the on-demand retry passed. The gate has not
+been verified (T6.6).
