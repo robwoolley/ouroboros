@@ -160,6 +160,13 @@ data "aws_iam_policy_document" "prune" {
     resources = [local.bucket_arn]
   }
 
+  # The pruner reads every manifest of a release to decide what to keep (D41).
+  statement {
+    sid       = "ReadManifests"
+    actions   = ["s3:GetObject"]
+    resources = ["${local.bucket_arn}/manifests/*"]
+  }
+
   statement {
     sid       = "DeleteObjects"
     actions   = ["s3:DeleteObject"]

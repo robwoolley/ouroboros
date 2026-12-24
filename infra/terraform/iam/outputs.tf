@@ -16,6 +16,6 @@ output "role_write_arn" {
 }
 
 output "role_prune_arn" {
-  description = "ARN of the prune role."
+  description = "ARN of the prune role (AWS_ROLE_PRUNE)."
   value       = aws_iam_role.ci["prune"].arn
 }

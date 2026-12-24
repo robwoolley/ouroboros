@@ -2,7 +2,8 @@
 """check-sstate-prune.py - offline tests for sstate-prune.py (T7.2).
 
 A fake aws goes first on PATH and keeps the bucket in a directory, so nothing
-reaches AWS. Needs zstd and Python 3.10 or later.
+reaches AWS. The run: blocks of sstate-prune.yml (T7.3) are run too, with a fake
+gh, so nothing reaches GitHub. Needs zstd, jq, bash and Python 3.10 or later.
 Run: python3 -I ci/scripts/check-sstate-prune.py
 """
 
@@ -709,6 +710,203 @@ class PruneTest(unittest.TestCase):
         self.dry(env={"GITHUB_STEP_SUMMARY": summary})
         with open(summary, encoding="utf-8") as f:
             self.assertIn("sstate prune: wrynose, dry-run, ok", f.read())
+
+
+# ---- The workflow (T7.3) ----------------------------------------------------
+
+WORKFLOW = os.path.join(SCRIPTS, "..", "..", ".github", "workflows", "sstate-prune.yml")
+REPO = "robwoolley/ouroboros"
+
+FAKE_GH = r"""#!/usr/bin/env python3
+import json, os, shutil, sys
+
+root = os.environ["STUB_DIR"]
+args = sys.argv[1:]
+with open(os.path.join(root, "calls.jsonl"), "a") as log:
+    log.write(json.dumps(args) + "\n")
+with open(os.path.join(root, "stub.json")) as f:
+    stub = json.load(f)
+if args[0] == "api" and "/actions/runs/" in args[1] and stub["run"]:
+    print(json.dumps(stub["run"]))
+elif args[0] == "api" and "/compare/" in args[1] and stub["compare"]:
+    print(stub["compare"])
+elif args[:2] == ["run", "download"]:
+    source = os.path.join(root, "artifacts", args[args.index("--name") + 1])
+    if not os.path.isdir(source):
+        sys.exit(1)
+    shutil.copytree(source, args[args.index("--dir") + 1], symlinks=True, dirs_exist_ok=True)
+else:
+    sys.exit(1)
+"""
+
+
+def run_block(step):
+    """The run: block of the workflow's step of that name."""
+    with open(WORKFLOW, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    at = lines.index("      - name: " + step) + 1
+    while lines[at] != "        run: |":
+        if lines[at].startswith("      - "):
+            raise AssertionError(step + " has no run block")
+        at += 1
+    body = []
+    for line in lines[at + 1:]:
+        if line and not line.startswith(" " * 10):
+            break
+        body.append(line[10:])
+    return "\n".join(body)
+
+
+class WorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="check-prune-workflow-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        os.mkdir(os.path.join(self.tmp, "bin"))
+        gh = os.path.join(self.tmp, "bin", "gh")
+        with open(gh, "w", encoding="ascii") as f:
+            f.write(FAKE_GH)
+        os.chmod(gh, 0o755)
+        self.report = {"mode": "dry-run", "status": "ok", "run_attempt": "2"}
+        self.run_answer = {
+            "id": 4242, "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
+            "path": ".github/workflows/sstate-prune.yml", "head_branch": "main",
+            "status": "completed", "conclusion": "success", "event": "schedule",
+            "head_sha": "a" * 40, "run_attempt": 2}
+        self.compare = "ahead"
+
+    def bash(self, step, env):
+        output = os.path.join(self.tmp, "output")
+        open(output, "w").close()
+        full = {"PATH": os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"],
+                "STUB_DIR": self.tmp, "RUNNER_TEMP": self.tmp, "GITHUB_OUTPUT": output,
+                "GITHUB_REPOSITORY": REPO}
+        full.update(env)
+        done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run_block(step)],
+                              env=full, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        with open(output, encoding="utf-8") as f:
+            outputs = dict(line.split("=", 1) for line in f.read().splitlines())
+        return done.returncode, done.stdout + done.stderr, outputs
+
+    def origin(self, run_id="4242", files=("report.json", "delete-list.txt"), artifact=2, link=False):
+        artifacts = os.path.join(self.tmp, "artifacts")
+        shutil.rmtree(artifacts, True)
+        directory = os.path.join(artifacts, "sstate-prune-report-%d" % artifact)
+        os.makedirs(directory)
+        for name in files:
+            with open(os.path.join(directory, name), "w", encoding="ascii") as f:
+                f.write(json.dumps(self.report) if name == "report.json" else "")
+        if link:
+            os.symlink(os.devnull, os.path.join(directory, "delete-list.txt"))
+        with open(os.path.join(self.tmp, "stub.json"), "w", encoding="ascii") as f:
+            json.dump({"run": self.run_answer, "compare": self.compare}, f)
+        return self.bash("Verify the named dry run and fetch its report", {"DRY_RUN_ID": run_id})
+
+    def refused(self, **kwargs):
+        code, output, outputs = self.origin(**kwargs)
+        self.assertEqual((code, outputs), (1, {}), output)
+
+    def test_a_good_dry_run(self):
+        for event in ("schedule", "workflow_dispatch"):
+            for compare in ("ahead", "identical"):
+                with self.subTest(event=event, compare=compare):
+                    self.run_answer["event"], self.compare = event, compare
+                    code, output, outputs = self.origin()
+                    self.assertEqual(code, 0, output)
+                    self.assertEqual(outputs["run_id"], "4242")
+                    self.assertEqual(sorted(os.listdir(outputs["dir"])),
+                                     ["delete-list.txt", "report.json"])
+
+    def test_runs_that_are_refused(self):
+        good = dict(self.run_answer)
+        other = {"full_name": "someone/ouroboros"}
+        for key, value in (("id", 4243), ("repository", other), ("head_repository", other),
+                           ("path", ".github/workflows/build.yml"), ("head_branch", "other"),
+                           ("status", "in_progress"), ("conclusion", "failure"),
+                           ("conclusion", "skipped"), ("event", "push"), ("event", "pull_request"),
+                           ("head_sha", None), ("run_attempt", None), ("run_attempt", 3)):
+            with self.subTest(key=key, value=value):
+                self.run_answer = dict(good, **{key: value})
+                self.refused()
+        self.run_answer = None
+        self.refused()
+
+    def test_a_commit_that_is_not_on_main(self):
+        for compare in ("behind", "diverged", ""):
+            with self.subTest(compare=compare):
+                self.compare = compare
+                self.refused()
+
+    def test_reports_that_are_refused(self):
+        self.refused(artifact=1)
+        self.refused(files=("report.json",))
+        self.refused(files=("delete-list.txt",))
+        self.refused(files=("report.json",), link=True)
+        for key, value in (("mode", "delete"), ("status", "refused"), ("run_attempt", "1")):
+            with self.subTest(key=key):
+                good, self.report = self.report, dict(self.report, **{key: value})
+                self.refused()
+                self.report = good
+
+    def test_a_bad_run_id_reaches_nothing(self):
+        for run_id in ("", "0", "042", "4242/../1", "4242\n1", "x"):
+            with self.subTest(run_id=run_id):
+                self.refused(run_id=run_id)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "calls.jsonl")))
+
+    def config(self, dry_run_id="", sha="", event="workflow_dispatch", attempt="1", **env):
+        full = {"BUCKET": BUCKET, "REGION": "us-east-2", "DRY_RUN_ID": dry_run_id,
+                "ROLE_ARN": "arn:aws:iam::" + "0" * 12 + ":role/prune",
+                "DELETE_LIST_SHA256": sha, "GITHUB_EVENT_NAME": event, "GITHUB_RUN_ATTEMPT": attempt}
+        full.update(env)
+        return self.bash("Check configuration and inputs", full)
+
+    def test_the_mode_comes_from_the_inputs(self):
+        sha = "0" * 64
+        for kwargs, mode in (({}, "dry-run"), ({"event": "schedule", "attempt": "2"}, "dry-run"),
+                             ({"dry_run_id": "4242", "sha": sha}, "delete")):
+            with self.subTest(kwargs=kwargs):
+                code, output, outputs = self.config(**kwargs)
+                self.assertEqual((code, outputs), (0, {"mode": mode}), output)
+        for kwargs in ({"dry_run_id": "4242"}, {"sha": sha}, {"dry_run_id": "x", "sha": sha},
+                       {"dry_run_id": "4242", "sha": "A" * 64},
+                       {"dry_run_id": "4242", "sha": sha, "event": "schedule"},
+                       {"dry_run_id": "4242", "sha": sha, "attempt": "2"},
+                       {"ROLE_ARN": ""}, {"BUCKET": "Bad Name"}):
+            with self.subTest(kwargs=kwargs):
+                code, output, outputs = self.config(**kwargs)
+                self.assertEqual((code, outputs), (2, {}), output)
+
+    def test_the_arguments_of_the_script(self):
+        python = os.path.join(self.tmp, "bin", "python3")
+        with open(python, "w", encoding="ascii") as f:
+            f.write('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        os.chmod(python, 0o755)
+        base = ["-I", "-B", "ci/scripts/sstate-prune.py", "--out",
+                os.path.join(self.tmp, "prune-report")]
+        env = {"DRY_RUN_ID": "7", "DRY_RUN_DIR": "/d", "DELETE_LIST_SHA256": "abc"}
+        code, output, _ = self.bash("Prune", dict(env, MODE="dry-run"))
+        self.assertEqual((code, output.split("\n")[:-1]), (0, base))
+        code, output, _ = self.bash("Prune", dict(env, MODE="delete"))
+        self.assertEqual((code, output.split("\n")[:-1]), (0, base + [
+            "--delete", "--dry-run-id", "7", "--dry-run-dir", "/d", "--delete-list-sha256", "abc"]))
+
+    def test_what_the_workflow_says(self):
+        with open(WORKFLOW, encoding="utf-8") as f:
+            text = f.read()
+        with open(os.path.join(os.path.dirname(WORKFLOW), "build.yml"), encoding="utf-8") as f:
+            self.assertIn("'cache-wrynose'", f.read())
+        for line in (
+                "      group: ${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || "
+                "format('cache-skipped-{0}', github.run_id) }}",
+                "      cancel-in-progress: false",
+                "          DELETE_LIST_SHA256: ${{ inputs.delete_list_sha256 }}",
+                "          PRUNE_VERIFIED_RUN_ID: ${{ steps.origin.outputs.run_id }}",
+                "        if: steps.config.outputs.mode == 'delete'",
+                "          name: sstate-prune-report-${{ github.run_attempt }}"):
+            self.assertIn("\n" + line + "\n", text)
+        self.assertEqual(text.count("PRUNE_VERIFIED_RUN_ID:"), 1)
+        self.assertEqual(text.count("inputs.delete_list_sha256"), 2)
+        self.assertNotIn("continue-on-error", text)
 
 
 if __name__ == "__main__":

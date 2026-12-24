@@ -76,8 +76,9 @@ resource "aws_s3_bucket_policy" "cache" {
 }
 
 # Expire logs and manifests only, by prefix filter (never an empty filter, which
-# would cover sstate/). sstate/, downloads/ and hashserv/ have no expiry: the
-# pruner owns them (M7).
+# would cover sstate/). sstate/, downloads/ and hashserv/ have no expiry. The
+# pruner (M7) removes old objects under sstate/ only (D41); nothing removes
+# anything from downloads/ or hashserv/ automatically.
 resource "aws_s3_bucket_lifecycle_configuration" "cache" {
   bucket = aws_s3_bucket.cache.id
 

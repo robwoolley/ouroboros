@@ -35,5 +35,5 @@ locals {
   # Key spaces CI may write (spec 3.3). smoke/ is deliberately absent: T2.4
   # relies on the read role being refused there, and nothing here writes it.
   write_prefixes = ["sstate", "downloads", "manifests", "logs", "hashserv"]
-  prune_prefixes = ["sstate", "downloads"]
+  prune_prefixes = ["sstate"] # not downloads/: M7 does not prune it (D41)
 }
