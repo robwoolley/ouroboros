@@ -40,6 +40,25 @@ case "$1" in
             *) rc="${STUB_BITBAKE_RC:-0}"; hit="${STUB_LIMIT:-}" ;;
         esac
         [ -z "${STUB_OUTPUT:-}" ] || echo "$STUB_OUTPUT"
+        # What ci_manifest.bbclass and a build leave; the list is only appended to.
+        if [ -n "${STUB_MANIFEST:-}" ]; then
+            dir="$PWD/build/build/ci-manifest"
+            mkdir -p "$dir" "$PWD/cache/sstate/universal/aa" "$PWD/cache/sstate/bb"
+            case "$4" in
+                *--runall=fetch*) printf 'begin\t1\nfinal\t/build/x.bb:do_fetch\tbb/sstate:fetch.tar.zst\ncompleted\t0\t0\t1\n' >> "$dir/names.tsv" ;;
+                *)
+                    printf 'begin\t2\n' >> "$dir/names.tsv"
+                    printf 'initial\t/build/secret-dir/a.bb:do_x\tuniversal/aa/sstate:a:x+1.tar.zst\n' >> "$dir/names.tsv"
+                    printf 'final\t/build/secret-dir/b.bb:do_y\tbb/sstate:b.tar.zst\n' >> "$dir/names.tsv"
+                    printf 'final\t/build/secret-dir/c.bb:do_z\t/build/secret-dir/sstate:c.tar.zst\n' >> "$dir/names.tsv"
+                    printf 'final\t/build/secret-dir/d.bb:do_z\t../sstate:d.tar.zst\n' >> "$dir/names.tsv"
+                    printf 'garbage /build/secret-dir\nerror\t/build/secret-dir\n' >> "$dir/names.tsv"
+                    printf 'completed\t0\t0\t2\n' >> "$dir/names.tsv"
+                    : > "$PWD/cache/sstate/universal/aa/sstate:a:x+1.tar.zst"
+                    : > "$PWD/cache/sstate/universal/aa/sstate:a:x+1.tar.zst.siginfo"
+                    ln -sf /nowhere "$PWD/cache/sstate/bb/sstate:b.tar.zst" ;;
+            esac
+        fi
         # What a mirror-only fetch leaves when uninative came from the mirror.
         if [ -n "${STUB_UNINATIVE:-}" ]; then
             mkdir -p "$PWD/build/build/ci-fetch-only/downloads/uninative/abc"
@@ -101,7 +120,7 @@ check "default target" logged 'spot-stop zlib-native$'
 check "CDN fragment with USE_CDN=1" logged 'mirrors.yml:.*mirror-cdn.yml'
 check "no write fragment with CACHE_WRITE=0" not_logged 'cache-write.yml'
 check "a writing build passes" run 0 CACHE_WRITE=1 USE_CDN=0 TARGET=glibc:do_fetch
-check "write fragment with CACHE_WRITE=1" logged 'cache-write.yml -c .*spot-stop glibc:do_fetch$'
+check "write fragment with CACHE_WRITE=1" logged 'cache-write.yml:ouroboros/ci/kas/manifest.yml -c .*spot-stop glibc:do_fetch$'
 check "no CDN fragment with USE_CDN=0" not_logged 'mirror-cdn.yml'
 check "bitbake failure is 1" run 1 STUB_BITBAKE_RC=1
 check "bitbake killed by a signal is 2" run 2 STUB_BITBAKE_RC=137
@@ -409,6 +428,83 @@ for bad in CACHE_WRITE=1 USE_CDN=1 FETCH_ALL=1 TARGET=zlib-native:do_fetch MIRRO
     check "no kas run for mirror-only $bad" no_kas
 done
 
+# ---- the manifest list and its check (T7.1) ----------------------------------
+mdir="$work/build/build/ci-manifest"
+main_list="$mdir/names-build.tsv"
+names_log="$work/build/ci-logs/manifest-names.tsv"
+archives_log="$work/build/ci-logs/sstate-archives.txt"
+clean_sstate() { rm -rf -- "${work:?}/cache/sstate" "${work:?}/ci-mirror/sstate"; }
+stale() { mkdir -p "$mdir" "$work/build/ci-logs" && echo stale > "$main_list" && echo stale > "$mdir/names.tsv" &&
+    echo stale > "$names_log" && echo stale > "$archives_log"; }
+no_lists() { [[ ! -e "$main_list" && ! -e "$names_log" && ! -e "$archives_log" ]]; }
+writing=(CACHE_WRITE=1 USE_CDN=0 STUB_MANIFEST=1)
+clean_sstate
+stale
+check "a writing build with a list passes" run 0 "${writing[@]}"
+check "it adds manifest.yml" logged 'cache-write.yml:ouroboros/ci/kas/manifest.yml -c '
+check "the list is set aside" test -f "$main_list" -a ! -e "$mdir/names.tsv"
+check "with this run's records only" test "$(grep -c -E '^(begin|stale)' "$main_list")" = 1
+check "the build log is where write-manifest.py looks" test -f "$work/build/ci-logs/bitbake.log"
+check "the names, without task ids or paths" test "$(cat "$names_log")" = "$(printf '%s\n' \
+    $'begin\t2' $'initial\tuniversal/aa/sstate:a:x+1.tar.zst' $'final\tbb/sstate:b.tar.zst' error \
+    $'completed\t0\t0\t2' $'rejected\t3')"
+check "the archives, links too and no siginfo" test "$(cat "$archives_log")" = \
+    $'bb/sstate:b.tar.zst\nuniversal/aa/sstate:a:x+1.tar.zst'
+check "with FETCH_ALL=1" run 0 "${writing[@]}" FETCH_ALL=1
+check "the main build's list is kept apart" test "$(grep -c '^begin' "$main_list")" = 1
+check "from the fetch's" grep -q 'do_fetch' "$mdir/names.tsv"
+check "and is not the fetch's" test "$(grep -c 'do_fetch' "$main_list")" = 0
+check "a failed fetch still fails" run 1 "${writing[@]}" FETCH_ALL=1 STUB_FETCH_RC=1
+for bad in STUB_BITBAKE_RC=1 STUB_BITBAKE_RC=137 STUB_CHECKOUT_RC=1 STUB_SPOT=1; do
+    stale
+    want=1
+    [[ "$bad" != STUB_BITBAKE_RC=137 && "$bad" != STUB_CHECKOUT_RC=1 ]] || want=2
+    check "a writing build ending with $bad" run "$want" "${writing[@]}" FETCH_ALL=1 "$bad"
+    check "leaves no names-build.tsv ($bad)" test ! -e "$main_list"
+    lower
+done
+stale
+check "stopped at the limit" run 1 "${writing[@]}" BUILD_DEADLINE="$(($(date +%s) + 3600))" STUB_LIMIT=1
+check "leaves no names-build.tsv either" test ! -e "$main_list"
+check "but its names are in the logs" test -s "$names_log"
+stale
+raise
+check "not started for the Spot flag" run 1 "${writing[@]}"
+check "leaves nothing from an earlier run" no_lists
+lower
+stale
+check "a build without the list passes" run 0 STUB_MANIFEST=
+check "without manifest.yml" not_logged 'manifest.yml'
+check "and removes an earlier run's" no_lists
+check "a build that leaves no list still passes" run 0 CACHE_WRITE=1
+check "and warns" grep -q '^::warning::no task list from the build' "$tmp/out"
+rm -rf -- "${mdir:?}"
+
+clean_sstate
+check "a warm check passes" run 0 MANIFEST_CHECK=warm STUB_MANIFEST=1
+check "with manifest.yml and the CDN" logged 'mirrors.yml:ouroboros/ci/kas/mirror-cdn.yml:ouroboros/ci/kas/manifest.yml -c '
+check "and no cache writes" not_logged 'cache-write.yml'
+check "it has both lists" test -s "$names_log" -a -s "$archives_log"
+check "a warm check may start with sstate there" run 0 MANIFEST_CHECK=warm STUB_MANIFEST=1
+clean_sstate
+mkdir -p "$work/ci-mirror/sstate"
+source_check=(MANIFEST_CHECK=source USE_CDN=0 STUB_MANIFEST=1)
+check "a from-source check passes" run 0 "${source_check[@]}"
+check "with manifest.yml, no CDN" logged 'mirrors.yml:ouroboros/ci/kas/manifest.yml -c '
+check "it has both lists too" test -s "$names_log" -a -s "$archives_log"
+check "it refuses a used SSTATE_DIR" run 2 "${source_check[@]}"
+check "before kas runs" no_kas
+clean_sstate
+mkdir -p "$work/ci-mirror/sstate/aa"
+check "and a mirror with sstate in it" run 2 "${source_check[@]}"
+check "before kas runs then too" no_kas
+clean_sstate
+for bad in MANIFEST_CHECK=yes 'MANIFEST_CHECK=warm;id' CACHE_WRITE=1 MIRROR_ONLY=1 USE_CDN=1; do
+    check "a source check rejects $bad" run 2 "${source_check[@]}" "$bad"
+    check "no kas run for source check $bad" no_kas
+done
+check "a warm check rejects cache writes" run 2 MANIFEST_CHECK=warm CACHE_WRITE=1
+
 # ---- dry-run.sh and the lock ---------------------------------------------------
 frag="$work/ouroboros/ci/kas/generated-meta-ros-ref.yml"
 dry() { # dry <VAR=value...>
@@ -441,7 +537,8 @@ check "a failed kas dump is 2" dry_fails 2 STUB_DUMP_RC=1
 
 # ---- crops-run.sh pass-through -----------------------------------------------
 pass=(CACHE_WRITE USE_CDN CI_MIRROR_DIR CI_OUTBOX_DIR AWS_REGION AWS_DEFAULT_REGION TARGET
-    KAS_WORK_DIR KAS_MACHINE FETCH_ALL BUILD_DEADLINE BUILD_STOP_GRACE MIRROR_ONLY SPOT_GRACE)
+    KAS_WORK_DIR KAS_MACHINE FETCH_ALL BUILD_DEADLINE BUILD_STOP_GRACE MIRROR_ONLY SPOT_GRACE
+    MANIFEST_CHECK)
 deny=(SPOT_STOP_AFTER SPOT_FORCE_AFTER SPOT_FLAG AWS_ROLE_READ AWS_ROLE_WRITE AWS_ROLE_ARN AWS_PROFILE AWS_SESSION_TOKEN AWS_ACCESS_KEY_ID
     AWS_SECRET_ACCESS_KEY AWS_WEB_IDENTITY_TOKEN_FILE CI_BUCKET CI_REGION CI_HASHSERV_DB
     ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN GITHUB_TOKEN)
@@ -512,12 +609,24 @@ check "the seed fetches every source" grep -q -x -F '      FETCH_ALL: "1"' "$see
 build_yml="$repo/.github/workflows/build.yml"
 # shellcheck disable=SC2016  # literal workflow expressions
 for line in "MIRROR_ONLY: \${{ inputs.mirror_only && '1' || '0' }}" \
-    "CACHE_WRITE: \${{ inputs.cache_write && !inputs.mirror_only && '1' || '0' }}" \
-    "USE_CDN: \${{ inputs.use_cdn && !inputs.mirror_only && '1' || '0' }}"; do
+    "MANIFEST_CHECK: \${{ inputs.manifest_check }}" \
+    "CACHE_WRITE: \${{ inputs.cache_write && !inputs.mirror_only && inputs.manifest_check == 'none' && '1' || '0' }}" \
+    "USE_CDN: \${{ inputs.use_cdn && !inputs.mirror_only && inputs.manifest_check != 'source' && '1' || '0' }}"; do
     check "build.yml sets $line" grep -q -x -F "      $line" "$build_yml"
 done
 no_static_credentials() { ! grep -q 'uses:.*configure-aws-credentials' "$action"; }
 check "no configure-aws-credentials in the action" no_static_credentials
+
+check "build.yml: manifest_check is a choice, off by default" test "$(awk '
+    /^      manifest_check:$/ { f = 1; next } f && /^      [a-z_]+:$/ { exit } f && !/description:/' "$build_yml" |
+    tr -d ' \n')" = 'type:choiceoptions:-"none"-"warm"-"source"default:"none"'
+check "only build.yml has the manifest check" test -z "$(grep 'MANIFEST_CHECK' "$repo/.github/workflows/cache-seed.yml")"
+# shellcheck disable=SC2016  # literal workflow expression
+check "a from-source check copies no sstate in" grep -q -x -F \
+    "        CACHE_PULL_SSTATE: \${{ env.MANIFEST_CHECK == 'source' && '0' || '1' }}" "$action"
+for name in manifest-names.tsv sstate-archives.txt; do
+    check "the action collects $name" grep -q -E "^          build/ci-logs/${name//./\\.}( \\\\)?\$" "$action"
+done
 
 # ---- the retry on on-demand (T6.3, D36) ------------------------------------------
 # job <workflow> <id>: that job's lines, without comments and blank lines.
@@ -609,6 +718,12 @@ for bad in KAS_DISTRO=x KAS_TARGET=x KAS_MACHINE=other META_ROS_URL=x META_ROS_R
     check "the host check rejects $bad" hostcheck 2 "$bad"
 done
 check "a reading run may set other KAS_ names" hostcheck 0 CACHE_WRITE=0 KAS_DISTRO=x
+check "the host check passes a warm manifest check" hostcheck 0 MANIFEST_CHECK=warm CACHE_WRITE=0
+check "and a from-source one" hostcheck 0 MANIFEST_CHECK=source CACHE_WRITE=0 USE_CDN=0
+for bad in MANIFEST_CHECK=yes CACHE_WRITE=1 USE_CDN=1 MIRROR_ONLY=1; do
+    check "the host check rejects source-check $bad" \
+        hostcheck 2 MANIFEST_CHECK=source CACHE_WRITE=0 USE_CDN=0 "$bad"
+done
 only=(MIRROR_ONLY=1 CACHE_WRITE=0 USE_CDN=0)
 check "the host check passes a mirror-only run" hostcheck 0 "${only[@]}"
 for bad in CACHE_WRITE=1 USE_CDN=1 FETCH_ALL=1 TARGET=a:do_fetch MIRROR_ONLY=yes; do
@@ -939,6 +1054,18 @@ for name in "Copy the cache in" "Restore the hash database" "Start the upload lo
     check "without a notice, '$name' runs" action_step "$name" 0
     check "its command: $name" test -s "$tmp/ran"
 done
+
+echo db > "$tmp/db"
+sum="$(sha256sum < "$tmp/db")"
+check "a check run records which database it restored" action_step "Restore the hash database" 0 \
+    MANIFEST_CHECK=warm CI_HASHSERV_DB="$tmp/db"
+check "by its sha256" grep -q -x -F "hash database sha256: ${sum%% *}" "$rt/restore.log"
+check "the summary shows it" summary RUNNER_TEMP="$rt" MANIFEST_CHECK=warm
+check "with the line" grep -q -x -F "    hash database sha256: ${sum%% *}" "$tmp/summary.md"
+check "and the mode" grep -q '^- Manifest check (T7.1): warm build' "$tmp/summary.md"
+check "a normal run does not hash it" action_step "Restore the hash database" 0 CI_HASHSERV_DB="$tmp/db"
+check "so no such line" test "$(grep -c 'sha256' "$rt/restore.log")" = 0
+rm -f -- "${rt:?}/restore.log"
 
 # The hash database save step.
 saved='cache-sync: saved the hash database (1 bytes compressed)'

@@ -989,6 +989,10 @@ def tree_size(path):
 
 
 def cmd_pull():
+    # 0 leaves sstate/ empty, for the from-source manifest check (T7.1).
+    want_sstate = os.environ.get("CACHE_PULL_SSTATE") or "1"
+    if want_sstate not in ("0", "1"):
+        raise Fatal("CACHE_PULL_SSTATE must be 0 or 1", 2)
     rel = release()
     name = bucket()
     base = under_workdir(env("CI_MIRROR_DIR"), "CI_MIRROR_DIR")
@@ -1006,6 +1010,9 @@ def cmd_pull():
         finally:
             os.close(fd)
         targets.append((prefix, os.path.join(workdir(), *base, sub)))
+    if want_sstate == "0":
+        say("not pulling sstate/ (CACHE_PULL_SSTATE=0)")
+        targets = targets[1:]
     aws = Aws()
     try:
         for prefix, path in targets:

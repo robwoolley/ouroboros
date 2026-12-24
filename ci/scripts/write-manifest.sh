@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# write-manifest.sh - record which sstate objects a build used (M5, T5.4).
+# write-manifest.sh - record which sstate objects a build's task graph refers
+# to, restored or not (M5, T5.4; M7, T7.1, D38).
 # Runs on the runner HOST after a successful writing build, and after the build
 # container has stopped. Never run it inside the container, nor from a copy
 # under WORKDIR.
@@ -13,12 +14,22 @@
 #   CI_BUCKET, CI_REGION, AWS_ROLE_WRITE, ACTIONS_ID_TOKEN_REQUEST_URL and
 #   _TOKEN (id-token: write)        as for cache-sync.sh
 #   YOCTO_RELEASE, ROS_DISTRO       parts of the object key
-#   GITHUB_REF (refs/heads/<branch>), GITHUB_RUN_ID    set by Actions
+#   TARGET                          the bitbake target, part of the object key
+#   GITHUB_REF (refs/heads/<branch>), GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT
+#                                   set by Actions
 #   optional: SSTATE_DIR            under WORKDIR, default $WORKDIR/cache/sstate
+#             KAS_WORK_DIR          under WORKDIR, default $WORKDIR/build
 #             CACHE_SESSION_SECONDS, CI_KAS_CONFIG
 #
-# Uploads manifests/<release>/<distro>/<branch>/<run-id>.txt.zst: one path per
-# line, relative to SSTATE_DIR (and so to sstate/<release>/), sorted.
+# Reads, under KAS_WORK_DIR, the main build's task list
+# (build/ci-manifest/names-build.tsv, from ci_manifest.bbclass) and its log
+# (ci-logs/bitbake.log).
+#
+# Uploads manifests/<release>/<distro>/<branch>/<target>/<run-id>-<attempt>.txt.zst:
+# the archive names of every phase of the list and of SSTATE_DIR, one per line,
+# relative to SSTATE_DIR (and so to sstate/<release>/), sorted. No .siginfo
+# names. Nothing is uploaded if the list is missing or not complete, a local
+# archive is not in it, or the log says the hash server could not be reached.
 #
 # Exit codes (spec 3.5): 0 uploaded, or skipped because the build failed;
 # 1 failure (nothing, or nothing complete, was uploaded); 2 configuration or

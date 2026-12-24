@@ -76,5 +76,5 @@ time; T7.6 last.
 
 ## Implementation
 
-The manifest script was brought forward to M5 (T5.4). T7.1's feasibility study
-is done; no code has changed yet.
+The manifest script was brought forward to M5 (T5.4). T7.1 is written
+and tested offline; its runner check is still to do.

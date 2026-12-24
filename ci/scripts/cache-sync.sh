@@ -16,7 +16,7 @@
 #   AWS commands   CI_BUCKET, CI_REGION, YOCTO_RELEASE, AWS_ROLE_READ or
 #                  AWS_ROLE_WRITE (write when CACHE_WRITE=1),
 #                  ACTIONS_ID_TOKEN_REQUEST_URL and _TOKEN (id-token: write)
-#   pull           CI_MIRROR_DIR
+#   pull           CI_MIRROR_DIR; optional CACHE_PULL_SSTATE=0 (downloads only)
 #   push, drain    CI_OUTBOX_DIR, CACHE_WRITE=1
 #   hashserv-*     CI_HASHSERV_DB (save also needs CACHE_WRITE=1)
 #   optional       CACHE_SESSION_SECONDS (900-3600), CACHE_PUSH_INTERVAL,
