@@ -55,8 +55,19 @@ ARCHIVE_SUFFIX = ".tar.zst"
 NUMBER_RE = re.compile(r"[0-9]{1,7}")
 # The list for ros-image-core is a few MiB.
 MAX_LIST = 64 * 1024 ** 2
-# bitbake's siggen.py. Without the server, names are made from taskhashes.
-HASHSERV_WARNING = b"Error contacting Hash Equivalence Server"
+# What the main build's log must not say, and why its list is then not used.
+LOG_REFUSALS = (
+    # bitbake's siggen.py. Without the server, names are made from taskhashes.
+    (b"Error contacting Hash Equivalence Server",
+     "the build could not reach the hash equivalence server, so its names may be wrong"),
+    # oe-core's uninative.bbclass, which only warns. Native sstate is then kept
+    # under the host distro's name instead of universal/.
+    (b"Disabling uninative",
+     "the build ran without uninative, so its native sstate names are not the usual ones"),
+    # ci_manifest.bbclass, when its handler failed.
+    (b"ci_manifest: the task list is incomplete",
+     "the build log says the task list is incomplete"),
+)
 
 
 def say(message):
@@ -155,8 +166,6 @@ def list_sstate(parts):
         listing.walk(fd, [])
     finally:
         os.close(fd)
-    if not listing.paths:
-        raise cs.Fatal("SSTATE_DIR holds no sstate objects")
     listing.paths.sort()
     return listing
 
@@ -190,7 +199,10 @@ def archive_name(name):
 
 
 def parse_list(data):
-    """The names of all phases of one complete build (T7.1, part 1 interface)."""
+    """The names of all phases of one complete build (T7.1, part 1 interface).
+
+    None are returned only for a complete run of a graph with no setscene task.
+    """
     def bad(reason):
         raise cs.Fatal("the task list cannot be used: " + reason)
 
@@ -226,8 +238,8 @@ def parse_list(data):
         bad("the build had failed tasks or was interrupted")
     if not count == begins[0] == len(finals) == len(set(finals)):
         bad("the number of final names differs from the task count")
-    if not names:
-        bad("it names no sstate object")
+    if not count and len(lines) != 2:
+        bad("it has records for tasks but a task count of 0")
     return names
 
 
@@ -242,6 +254,7 @@ def build_list():
         raise cs.Fatal("the task list grew past its size limit")
     names = parse_list(data)
     with open_build_file(work + ["ci-logs", "bitbake.log"], cs.MAX_LOG, "the build log") as f:
+        overlap = max(len(text) for text, _ in LOG_REFUSALS) - 1
         tail, size = b"", 0
         while True:
             block = f.read(1024 * 1024)
@@ -250,10 +263,11 @@ def build_list():
             size += len(block)
             if size > cs.MAX_LOG:
                 raise cs.Fatal("the build log grew past its size limit")
-            if HASHSERV_WARNING in tail + block:
-                raise cs.Fatal("the build could not reach the hash equivalence server, "
-                               "so its names may be wrong")
-            tail = (tail + block)[1 - len(HASHSERV_WARNING):]
+            chunk = tail + block
+            for text, reason in LOG_REFUSALS:
+                if text in chunk:
+                    raise cs.Fatal(reason)
+            tail = chunk[-overlap:]
     return names
 
 
@@ -310,13 +324,16 @@ def main(argv):
         names = build_list()
         listing = list_sstate(parts)
         local = {p for p in listing.paths if p.endswith(ARCHIVE_SUFFIX)}
-        if not local:
-            raise cs.Fatal("SSTATE_DIR holds no sstate archive to check the task list against")
         unlisted = len(local - names)
         if unlisted:
             raise cs.Fatal("%d of %d archives in SSTATE_DIR are not in the task list, so the "
                            "names it was made with are wrong (compare sstate-archives.txt and "
                            "manifest-names.tsv in the log artifact)" % (unlisted, len(local)))
+        if not names:  # Such as name:do_fetch: nothing for the pruner to keep.
+            annotate("warning", "no manifest: the task graph has no task with sstate")
+            return 0
+        if not local:
+            raise cs.Fatal("SSTATE_DIR holds no sstate archive to check the task list against")
         paths = sorted(names | local)
         plain = os.path.join(work, "manifest.txt")
         with open(plain, "x", encoding="ascii") as out:

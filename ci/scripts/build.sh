@@ -49,10 +49,14 @@
 # KAS_WORK_DIR/build/ci-manifest/names.tsv. That directory is removed first.
 # After a successful main build the list is renamed names-build.tsv, before the
 # FETCH_ALL run can add to it; after any other end there is no names-build.tsv.
-# write-manifest.py reads it, and bitbake.log. Two more logs are then written,
-# on the same terms as the accounting, for comparing builds:
-#   manifest-names.tsv  names.tsv without its task ids, which are build paths
-#   sstate-archives.txt the archives in SSTATE_DIR, relative to it
+# write-manifest.py reads it, and bitbake.log. Two more logs are for comparing
+# builds, and neither is written once the Spot flag is up:
+#   manifest-names.tsv  names.tsv without its task ids, which are build paths;
+#                       written whatever the build's exit code
+#   sstate-archives.txt the archives in SSTATE_DIR, relative to it; written only
+#                       after a successful main build, so that a partial
+#                       from-source build cannot pass the check
+# Both hold only names of the expected form, and count the rest as "rejected".
 #
 # Exit codes (spec section 3.5): 0 success, 1 build failure, 2 config or setup
 # error. A build stopped by a signal is reported as 2, never as 1, so that the
@@ -267,8 +271,10 @@ account() {
 
 # What the manifest check compares (T7.1), for the log artifact, which is
 # public. Only records of the known forms are copied, and never a task id:
-# those hold build paths. Like the accounting, it never changes the exit code.
-manifest_lists() {
+# those hold build paths. Neither list changes the build's exit code.
+# An archive's name relative to SSTATE_DIR, as an awk regular expression.
+export NAME_RE='^([A-Za-z0-9_][A-Za-z0-9._+-]*/)*sstate:[^/ ]+[.]tar[.]zst$'
+list_names() {
     local list="$manifest_dir/names.tsv"
     rm -f -- "$names_log" "$archives_log"
     [ ! -e "$spot_flag" ] || return 0
@@ -277,17 +283,29 @@ manifest_lists() {
         timeout --kill-after=10 300 awk -F '\t' '
             /^begin\t[0-9]+$/ || /^completed\t[0-9]+\t[0-9]+\t[0-9]+$/ { print; next }
             $1 == "error" { print "error"; next }
-            /^(initial|started|final)\t/ && NF == 3 &&
-                $3 ~ /^([A-Za-z0-9_][A-Za-z0-9._+-]*\/)*sstate:[^\/ ]+\.tar\.zst$/ { print $1 "\t" $3; next }
+            /^(initial|started|final)\t/ && NF == 3 && $3 ~ ENVIRON["NAME_RE"] { print $1 "\t" $3; next }
             $0 != "" { bad++ }
             END { if (bad) print "rejected\t" bad }
         ' "$list" > "$names_log" || echo "::warning::could not copy the task list to the logs"
     else
         echo "::warning::bitbake left no task list"
     fi
+}
+
+# Only for a build that succeeded: see the header.
+list_archives() {
+    [ ! -e "$spot_flag" ] || return 0
+    # shellcheck disable=SC2016  # an awk program
     timeout --kill-after=10 300 find "$SSTATE_DIR" \( -type f -o -type l \) \
-        -name 'sstate:*.tar.zst' -printf '%P\n' | LC_ALL=C sort > "$archives_log" ||
+        -name 'sstate:*.tar.zst' -printf '%P\n' | LC_ALL=C sort |
+        awk -F '\t' '
+            NF == 1 && $0 ~ ENVIRON["NAME_RE"] { print; next }
+            { bad++ }
+            END { if (bad) print "rejected\t" bad }
+        ' > "$archives_log" || {
+        rm -f -- "$archives_log"
         echo "::warning::could not list the sstate archives"
+    }
 }
 
 # Set the main build's list aside: the FETCH_ALL run appends one of its own.
@@ -319,10 +337,13 @@ fi
 
 bitbake_step bitbake.log "$TARGET"
 account
-[ "$manifest" = 0 ] || manifest_lists
+[ "$manifest" = 0 ] || list_names
 finish "bitbake $TARGET"
 # Only reached after a successful build.
-[ "$manifest" = 0 ] || keep_list
+if [ "$manifest" = 1 ]; then
+    list_archives
+    keep_list
+fi
 
 if [ "$FETCH_ALL" = 1 ]; then
     # -k: one unreachable source must not stop the rest being mirrored.

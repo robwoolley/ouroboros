@@ -29,9 +29,12 @@
 # the archive names of every phase of the list and of SSTATE_DIR, one per line,
 # relative to SSTATE_DIR (and so to sstate/<release>/), sorted. No .siginfo
 # names. Nothing is uploaded if the list is missing or not complete, a local
-# archive is not in it, or the log says the hash server could not be reached.
+# archive is not in it, or the log says that the hash server could not be
+# reached, uninative was disabled or the list is incomplete. A complete list of
+# no tasks (a graph with no setscene task) is a warning, with nothing uploaded.
 #
-# Exit codes (spec 3.5): 0 uploaded, or skipped because the build failed;
+# Exit codes (spec 3.5): 0 uploaded, or skipped because the build failed or its
+# graph has no setscene task;
 # 1 failure (nothing, or nothing complete, was uploaded); 2 configuration or
 # setup error.
 
