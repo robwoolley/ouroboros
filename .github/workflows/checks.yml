@@ -76,5 +76,8 @@ jobs:
       - name: spot-watch.sh offline tests (stand-in metadata service, stub docker)
         run: python3 -I ci/scripts/check-spot-watch.py
 
+      - name: sstate-prune.py offline tests (stub aws)
+        run: python3 -I ci/scripts/check-sstate-prune.py
+
       - name: build.sh, accounting, crops-run.sh and workflow guard tests (stubs)
         run: ci/scripts/check-build.sh

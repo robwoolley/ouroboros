@@ -64,7 +64,7 @@ D38 to D43 in [decisions.md](../../decisions.md) were accepted on 2026-12-23.
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
 | T7.1 Complete manifests | cache-ops | done | [T7.1](T7.1-complete-manifests.md) |
-| T7.2 Pruner | cache-ops | todo | [T7.2](T7.2-pruner.md) |
+| T7.2 Pruner | cache-ops | in progress | [T7.2](T7.2-pruner.md) |
 | T7.3 Prune role and workflow | infra (IAM), cache-ops, workflows (`check-workflows.sh`) | todo | [T7.3](T7.3-prune-workflow.md) |
 | T7.4 Dry run and first real prune | orchestrator | todo | [T7.4](T7.4-first-prune.md) |
 | T7.5 Metrics, logs and size alarm | infra, workflows | todo | [T7.5](T7.5-metrics-logs.md) |
