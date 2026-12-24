@@ -17,7 +17,8 @@
 #   420       bitbake is asked to stop; running tasks get 20 minutes
 #   445       the host stops the container, if the above did not end it
 #   up to 461 upload what is left (15 minutes at most)
-#   the rest  save the hash database, write the manifest, logs, summary
+#   the rest  save the hash database, write the manifest, logs, metrics and
+#               S3 logs (6 minutes at most), summary
 # The runner's watchdog stops the instance at 540 minutes.
 #
 # The host steps are in .github/actions/cache-build, shared with build.yml.
