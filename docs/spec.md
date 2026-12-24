@@ -192,6 +192,7 @@ ouroboros/
   ci/scripts/write-manifest.py         its helper (M5)
   ci/scripts/check-write-manifest.py   their offline tests (M5)
   ci/scripts/sstate-prune.py                                        (M7)
+  ci/scripts/check-sstate-prune.py     its offline tests (M7)
   infra/terraform/bootstrap/           budget, anomaly alerts, state bucket (M0)
   infra/terraform/storage/             cache bucket, lifecycle, gateway endpoint (M2)
   infra/terraform/iam/                 GitHub OIDC provider, roles (M2)
@@ -239,6 +240,7 @@ ouroboros/
 | `MIRROR_ONLY` | `build.yml` (M5) | `0`, or `1` for T08 | fetch every source with only our download mirror; forces `CACHE_WRITE=0` and `USE_CDN=0` |
 | `MANIFEST_CHECK` | `build.yml` (M7, T7.1) | `none`, `warm` or `source` | runner check of the manifest list; `warm` and `source` force `CACHE_WRITE=0`; `source` also turns the CDN off and reads no S3 sstate |
 | `CACHE_PULL_SSTATE` | host step (M7) | `1`, or `0` for `source` | whether `cache-sync.sh` copies `sstate/<release>/` in |
+| `PRUNE_VERIFIED_RUN_ID` | `sstate-prune.yml` (M7) | a run ID | set only after the workflow has checked that the named dry run succeeded on `main`; a delete refuses without it |
 | `BUILD_LIMIT_SECONDS` | workflow (M5) | `10800` | time from the start of the job until bitbake is asked to stop |
 | `BUILD_DEADLINE` | host step (M5) | epoch seconds | that moment, passed into the container |
 | `BUILD_STOP_GRACE` | workflow (M5) | `900` | seconds running tasks get before a second interrupt |
