@@ -1,6 +1,6 @@
 # M7: Cache ops
 
-Status: todo · Gate: T09; T10 after Rob approves the first real prune
+Status: in progress (planned) · Gate: T09; T10 after Rob approves the first real prune
 
 ## Objective
 
@@ -8,26 +8,59 @@ The S3 sstate cache stays bounded without hurting the hit rate.
 
 ## Method
 
-- Compare each Yocto release's manifests only with `sstate/<release>/` (D28).
-  Manifests list paths without the release, so a wrong mapping would make every
-  object look unused.
-- `write-manifest.sh` (built in M5, T5.4): after a successful trusted build it
-  lists the local `SSTATE_DIR` (on an ephemeral runner, the build's working set)
-  and uploads it zstd-compressed to `manifests/`.
-- `sstate-prune.py`: keep the union of the newest 3 manifests per release,
-  distro and branch plus every manifest from 30 days; delete other `sstate/`
-  objects older than 14 days. Dry run by default, report to `logs/`.
-- `sstate-prune.yml` weekly, with the prune role. That role cannot write today,
-  so the report in `logs/` needs an IAM change or goes to the job summary.
-- From M5 (D32): CloudWatch build metrics and `logs/<run-id>/` in S3, with the
-  IAM changes they need. Also the bucket size alarm.
-- The pruner must treat an object and its `.siginfo` as one, and must not let
-  manifests of small manual builds push a seed's manifest out of the keep set.
+- **Manifests say what is in use.** Every successful trusted build already
+  uploads one (T5.4). M7 adds the target to the key (D38), so that small manual
+  builds cannot push a seed's manifest out of the keep set.
+- **Keep set, per release.** The union of the newest 3 manifests per distro,
+  branch and target, plus every manifest from the last 30 days. Only
+  `sstate/<release>/` is compared with that release's manifests (D28). An
+  archive and its `.siginfo` are kept or deleted together.
+- **Delete** `sstate/` objects outside the keep set and older than 14 days.
+  `downloads/` and `hashserv/` are not pruned.
+- **Refuse when unsure.** Nothing is deleted if a release has no readable
+  manifest, a manifest cannot be fully read, or the run would delete more than
+  a set share of the release's objects (D39).
+- **Dry run by default.** The weekly run only reports. A real deletion is a
+  manual dispatch that asks for it, with Rob's OK each time (D40).
+- **No running alongside a build.** The prune workflow joins the release's
+  build queue (D28).
+- **Report** in the job summary and as an artifact; the prune role stays unable
+  to write (D41).
+- **Metrics and logs** (D32): build metrics, `logs/<run-id>/` and a bucket size
+  alarm. Not needed by the gate, so they come after the pruner (D42).
 
-## Planned tasks
+Timing: the cache was emptied and reseeded on 2026-12-23 and -24, so no object
+is 14 days old before about 2027-01-06. The code can be written and tested
+offline before then; the gate runs wait (D43).
 
-T7.1 manifests (minimal version brought forward to M5, T5.4) · T7.2 pruner · T7.3 prune workflow · T7.4 verify
+Cost: writing and reviewing costs nothing on AWS. The prune runs on a
+GitHub-hosted runner (D41) and makes a few S3 requests. T10 needs a rebuild of
+T05's commit on a paid runner. The bucket size alarm and a few custom metrics
+should cost cents a month (not yet estimated). Each paid run, each
+`tofu apply` and each real prune needs Rob's OK.
+
+Not in M7: pruning `downloads/` (including the duplicate uploads seen in M5),
+pruning `hashserv/`, a second release, the prod workspace.
+
+## Decisions
+
+D38 to D43 in [decisions.md](../../decisions.md) are **proposed** and need
+Rob's answer before the tasks that depend on them start.
+
+## Tasks
+
+| Task | Owner | Status | Doc |
+| --- | --- | --- | --- |
+| T7.1 Target in the manifest key | cache-ops | todo | [T7.1](T7.1-manifest-key.md) |
+| T7.2 Pruner | cache-ops | todo | [T7.2](T7.2-pruner.md) |
+| T7.3 Prune workflow | cache-ops, workflows (`check-workflows.sh`) | todo | [T7.3](T7.3-prune-workflow.md) |
+| T7.4 Dry run and first real prune | orchestrator | todo | [T7.4](T7.4-first-prune.md) |
+| T7.5 Metrics, logs and size alarm | infra, workflows | todo | [T7.5](T7.5-metrics-logs.md) |
+| T7.6 Verify M7 | verifier | todo | [T7.6](T7.6-verify.md) |
+
+Order: T7.1 and T7.2, then T7.3; T7.4 once objects are old enough; T7.5 at any
+time; T7.6 last.
 
 ## Implementation
 
-Not started.
+Not started. The manifest script was brought forward to M5 (T5.4).

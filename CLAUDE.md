@@ -5,7 +5,7 @@ running builds in CROPS containers on AWS Spot runners with an S3 sstate
 cache. The full specification is [docs/spec.md](docs/spec.md); read it before
 any task. Decisions are in [docs/decisions.md](docs/decisions.md).
 
-Current milestone: **M6** (see [docs/milestones/README.md](docs/milestones/README.md)
+Current milestone: **M7** (see [docs/milestones/README.md](docs/milestones/README.md)
 and [docs/status.json](docs/status.json)).
 
 ## Your role
