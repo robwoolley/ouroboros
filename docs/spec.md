@@ -170,7 +170,7 @@ ouroboros/
   .github/workflows/cache-seed.yml     cache seed (writes); dispatch only until a schedule is added
   .github/workflows/oidc-renewal.yml   checks a token is still issued late in a job (M5)
   .github/actions/cache-build/         host steps shared by build and seed (M5)
-  .github/workflows/sstate-prune.yml   weekly prune
+  .github/workflows/sstate-prune.yml   weekly prune dry run; delete by hand (M7)
   ci/container/Dockerfile              FROM crops/poky@sha256:...
   ci/kas/lyrical-wrynose-qemux86-64.yml  includes the meta-ros build branch config
   ci/kas/lyrical-wrynose-qemux86-64.lock.yml  commits of the unpinned layers (M5, D33)
@@ -222,6 +222,7 @@ ouroboros/
 | `CI_BUCKET` | repo secret (M2, D22) | set from Terraform output | S3 bucket name; never written into git; a secret so logs mask it |
 | `CI_REGION` | repo variable (M2) | the M0 region | AWS region |
 | `AWS_ROLE_READ` / `AWS_ROLE_WRITE` | repo secrets (M2, D22) | from Terraform output | role ARNs (they embed the account ID); never written into git; secrets so logs mask them |
+| `AWS_ROLE_PRUNE` | repo secret (M7) | from Terraform output | role ARN for `sstate-prune.yml`, handled like the two above |
 | `CACHE_WRITE` | workflow | `1` on pushes to main, the seed job, and a manual `build.yml` run on main that asks for it; `0` on every pull request | adds `cache-write.yml` and allows the host upload |
 | `USE_CDN` | workflow (M4) | `1`, or `0` for the gate test | adds `mirror-cdn.yml` |
 | `CI_MIRROR_DIR` | workflow (M4) | under `WORKDIR` | local copy of the S3 cache, read by bitbake |
@@ -248,8 +249,8 @@ repository.
 | --- | --- | --- |
 | `sstate/<release>/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
 | `downloads/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
-| `manifests/<release>/<distro>/<branch>/<run-id>.txt.zst` | every successful main or seed job | pruner |
-| `logs/<run-id>/` | every job, from M7 (D32) | people, pruner report |
+| `manifests/<release>/<distro>/<branch>/<target>/<run-id>-<attempt>.txt.zst` | every successful main or seed job; from T7.1 it names every sstate object the target's task graph refers to (D38) | pruner |
+| `logs/<run-id>/` | cache-writing jobs on `main`, from M7 (D32, D42) | people |
 | `hashserv/<release>/db.sqlite.zst` | main and seed jobs (phase 1) | all jobs |
 | `hashserv/<release>/backup/<date>.sqlite.zst` | hashserv host, daily (later) | restore only |
 
@@ -267,9 +268,18 @@ Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
 | Build exit codes | 0 success · 1 build failure · 2 config or setup error · 75 Spot interruption (decided by the host from its own record, D35) |
 | Job result (M6) | the `result` output of each build job: 0, 1, 2 or 75. 75 means a recorded notice stopped the job's work; a build that failed by itself stays 1 if its container had exited before the notice. A 75 starts the one retry (`retry` in `build.yml`, `seed-retry` in `cache-seed.yml`) whatever else ended the job; the run stays failed, and the retry's result is the one that counts |
 | Runner labels | `ouroboros-spot` (builds) · `ouroboros-ondemand` (seed retries, Spot retries); labels are not an access control (D26) |
-| IAM roles | `ouroboros-ci-read` (same-repo PRs and main: S3 read) · `ouroboros-ci-write` (main and the seed job only: S3 read/write) · `ouroboros-ci-prune` (main only: delete under `sstate/` and `downloads/`) |
+| IAM roles | `ouroboros-ci-read` (same-repo PRs and main: S3 read) · `ouroboros-ci-write` (main and the seed job only: S3 read/write; from M7 also `cloudwatch:PutMetricData` in one namespace) · `ouroboros-ci-prune` (main only: list, read `manifests/`, delete under `sstate/`; D41) |
 | Resource prefix | `ouroboros-` in the `prod` workspace, `ouroboros-sandbox-` in `sandbox` |
 | Tags | `project=ouroboros`, `owner=<agent or stack>`, `env=<workspace>` on every resource |
+
+The pruner (M7, D38 to D43) keeps, per release, distro, branch and target, the
+newest 3 complete manifests, plus all manifests of the last 30 days and every
+manifest made before T7.1, and deletes only other `sstate/<release>/` objects
+older than 14 days. It deletes nothing for a release without a complete
+`ros-image-core` manifest from the last 30 days, if anything cannot be read, or
+if more than half of the release's objects would go. The scheduled run is a dry
+run; a delete names a dry run, stays within its list and needs Rob's OK. Its
+report goes to the job summary and an artifact.
 
 ## 4. Agent roster
 

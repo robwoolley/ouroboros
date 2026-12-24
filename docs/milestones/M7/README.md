@@ -1,6 +1,6 @@
 # M7: Cache ops
 
-Status: in progress (planned) · Gate: T09; T10 after Rob approves the first real prune
+Status: in progress · Gate: T09; T10 after Rob approves the first real prune
 
 ## Objective
 
@@ -37,7 +37,7 @@ The S3 sstate cache stays bounded without hurting the hit rate.
 - **Metrics and logs** (D32): build metrics, `logs/<run-id>/` and a bucket size
   alarm. Not needed by the gate, so they come after the pruner (D42).
 
-Contract changes, made in the spec once the decisions are accepted: the manifest
+Contract changes, now in the spec: the manifest
 key and content (3.4); the prune role gains read of `manifests/` and loses
 delete of `downloads/` (3.5); the new secret `AWS_ROLE_PRUNE` (3.3); the write
 role gains `cloudwatch:PutMetricData` (3.5); logs come from writing jobs only
@@ -58,8 +58,7 @@ pruning `hashserv/`, a second release, the prod workspace.
 
 ## Decisions
 
-D38 to D43 in [decisions.md](../../decisions.md) are **proposed** and need
-Rob's answer before the tasks that depend on them start.
+D38 to D43 in [decisions.md](../../decisions.md) were accepted on 2026-12-23.
 
 ## Tasks
 
