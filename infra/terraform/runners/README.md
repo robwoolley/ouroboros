@@ -72,7 +72,7 @@ API) plus the boundary policy. No instance exists until a job is queued.
 | `boundary.tf` | workspace guard and the permissions boundary |
 | `lambdas.tf` | zip paths and digest guard |
 | `spot-role.tf` | optional Spot service-linked role |
-| `monitoring.tf` | SNS topic and e-mail subscription, 11 alarms, the dashboard (T3.6) |
+| `monitoring.tf` | SNS topic and e-mail subscription, 11 alarms, the dashboard (T3.6); the topic policy also admits the storage stack's `<prefix>cache-bucket-size` alarm (T7.5) |
 | `outputs.tf` | webhook URL |
 
 ## Run (sandbox)

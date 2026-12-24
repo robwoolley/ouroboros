@@ -66,6 +66,14 @@ SPOT_DRAIN_TIMEOUT = 25  # CACHE_SPOT_DRAIN_TIMEOUT: uploading
 SPOT_DRAIN_WAIT = 5      # for the loop to end after that
 SPOT_SAVE_TIMEOUT = 20   # CACHE_SPOT_SAVE_TIMEOUT
 SPOT_HARD_MARGIN = 10    # then the process ends, whatever it is doing
+# Build metrics and logs/<run-id>/ (M7, T7.5, D42).
+METRIC_NAMESPACE = "ouroboros/ci"
+BITBAKE_LOG = "build__ci-logs__bitbake.log"  # as collect-logs names it
+# Written by build code: the counts are only taken with at most 7 digits.
+SSTATE_SUMMARY = re.compile(
+    rb"Sstate summary: Wanted ([0-9]{1,7}) Local [0-9]{1,7} (?:Mirrors [0-9]{1,7} )?"
+    rb"Missed ([0-9]{1,7}) Current [0-9]")
+REPORT_TIMEOUT = 300  # CACHE_REPORT_TIMEOUT: metrics and logs together
 # What zstd (1.4.8 on the host, or later) says about input that is not a sound
 # zstd stream. Anything else it says is a failure of this host.
 ZSTD_BAD_DATA = re.compile(
@@ -1305,6 +1313,137 @@ def cmd_collect_logs(dest, sources):
     return 1 if rejected else 0
 
 
+# ---- Metrics and logs in S3 --------------------------------------------------
+
+def sstate_counts(path):
+    """(wanted, missed) from bitbake's first "Sstate summary" line, or None.
+
+    bitbake prints it before any task runs, so a later copy in task output does
+    not replace it. Build code can still write any line it likes.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as log:
+        if not stat.S_ISREG(os.fstat(log.fileno()).st_mode):
+            return None
+        # A bounded line at a time: the file may be one huge line.
+        for line in iter(lambda: log.readline(64 * 1024), b""):
+            found = SSTATE_SUMMARY.search(line)
+            if found:
+                wanted, missed = int(found.group(1)), int(found.group(2))
+                return (wanted, missed) if missed <= wanted else None
+    return None
+
+
+def send_metrics(aws, rel, logs):
+    # Only a build that ran to an end of its own says anything about builds.
+    if os.environ.get("BUILD_RC") not in ("0", "1"):
+        say("no metrics: the build did not run to an end")
+        return
+    dimensions = [
+        {"Name": "Release", "Value": rel},
+        {"Name": "Target",
+         "Value": "ros-image-core" if os.environ.get("TARGET") == "ros-image-core" else "other"}]
+    values = []
+    counts = sstate_counts(os.path.join(logs, BITBAKE_LOG))
+    if counts:
+        values += [("SstateWanted", counts[0], "Count"), ("SstateMissed", counts[1], "Count")]
+    else:
+        annotate("warning", "no usable sstate summary, so no sstate metrics")
+    seconds = os.environ.get("BUILD_SECONDS", "")
+    if re.fullmatch(r"[0-9]{1,5}", seconds) and int(seconds) <= 86400:
+        values.append(("BuildSeconds", int(seconds), "Seconds"))
+    else:
+        annotate("warning", "no usable build time")
+    if not values:
+        return
+    data = [{"MetricName": n, "Value": v, "Unit": u, "Dimensions": dimensions}
+            for n, v, u in values]
+    aws.run(["cloudwatch", "put-metric-data", "--namespace", METRIC_NAMESPACE,
+             "--metric-data", json.dumps(data, separators=(",", ":"))])
+    say("sent metrics: " + ", ".join("%s=%d" % (n, v) for n, v, _ in values))
+
+
+def upload_logs(aws, name, logs):
+    """The files of the log artifact, which only collect-logs writes."""
+    run, attempt, job = (os.environ.get(n, "") for n in
+                         ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"))
+    if not (re.fullmatch(r"[0-9]{1,20}", run) and re.fullmatch(r"[0-9]{1,4}", attempt)
+            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,99}", job)):
+        raise Fatal("the run id, attempt or job name is not usable", 2)
+    # One prefix per attempt and job: a re-run or the retry overwrites nothing.
+    prefix = "logs/%s/%s-%s/" % (run, attempt, job)
+    try:
+        files = sorted(os.listdir(logs))
+    except FileNotFoundError:
+        files = []
+    sent = failed = 0
+    for file in files:
+        path = os.path.join(logs, file)
+        if not NAME_RE.fullmatch(file) or not stat.S_ISREG(os.lstat(path).st_mode):
+            failed += 1
+            continue
+        try:
+            aws.run(["s3", "cp", path, "s3://%s/%s%s" % (name, prefix, file),
+                     "--only-show-errors"])
+            sent += 1
+        except CutOff:
+            raise
+        except AwsError as e:
+            failed += 1
+            annotate("warning", "upload of log %s failed: %s" % (file, e))
+    say("uploaded %d log files to %s" % (sent, prefix))
+    if failed:
+        annotate("warning", "%d log files were not uploaded" % failed)
+
+
+def cmd_report(logs):
+    """Metrics and logs of a writing job on main. It only ever warns (D42)."""
+    try:
+        require_cache_write()
+        if (os.environ.get("GITHUB_REF") != "refs/heads/main"
+                or os.environ.get("GITHUB_EVENT_NAME", "").startswith("pull_request")
+                or os.environ.get("MANIFEST_CHECK", "none") not in ("", "none")
+                or os.environ.get("MIRROR_ONLY", "0") not in ("", "0")):
+            say("no metrics or logs: not a cache-writing build on main")
+            return 0
+        # Its own limit is not used: after a notice the work stops at once.
+        spot = SpotLimit("CACHE_SPOT_REPORT_TIMEOUT", 5)
+        if spot.seen():
+            say("no metrics or logs: Spot interruption")
+            return 0
+        logs = outside_workdir(logs, "the log directory")
+        rel = release()
+        name = bucket()
+        until = time.time() + env_int("CACHE_REPORT_TIMEOUT", REPORT_TIMEOUT, 1, 600)
+        with bounded(spot, "sending metrics and logs"):
+            aws = Aws()
+            aws.cancelled = lambda: spot.seen() or time.time() > until
+            try:
+                # Apart, so that a failure of one does not stop the other.
+                for what, send in (("metrics", lambda: send_metrics(aws, rel, logs)),
+                                   ("logs", lambda: upload_logs(aws, name, logs))):
+                    try:
+                        send()
+                    except CutOff:
+                        raise
+                    except (Fatal, AwsError) as e:
+                        annotate("warning", "%s not sent: %s" % (what, e))
+                    except Exception as e:  # The message could hold a bucket name.
+                        annotate("warning", "%s not sent: unexpected %s" % (what, type(e).__name__))
+            finally:
+                aws.close()
+    except CutOff:
+        annotate("warning", "metrics and logs were cut off (time limit or Spot interruption)")
+    except (Fatal, AwsError) as e:
+        annotate("warning", "metrics and logs not sent: %s" % e)
+    except Exception as e:
+        annotate("warning", "metrics and logs not sent: unexpected %s" % type(e).__name__)
+    return 0
+
+
 # ---- Main -------------------------------------------------------------------
 
 def main(argv):
@@ -1315,10 +1454,12 @@ def main(argv):
         return simple[command]()
     if command == "hashserv-save" and len(rest) == 1:
         return cmd_save(rest[0])
+    if command == "report" and len(rest) == 1:
+        return cmd_report(rest[0])
     if command == "collect-logs" and len(rest) >= 2:
         return cmd_collect_logs(rest[0], rest[1:])
     raise Fatal("usage: cache-sync.sh pull|push-start|push-loop|drain|hashserv-restore|"
-                "hashserv-save <exit>|collect-logs <dest> <file>...", 2)
+                "hashserv-save <exit>|collect-logs <dest> <file>...|report <log dir>", 2)
 
 
 if __name__ == "__main__":

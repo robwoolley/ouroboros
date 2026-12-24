@@ -72,7 +72,7 @@
        {"id": "T7.2", "title": "Pruner", "status": "done"},
        {"id": "T7.3", "title": "Prune role and workflow", "status": "done"},
        {"id": "T7.4", "title": "Dry run and first real prune", "status": "todo"},
-       {"id": "T7.5", "title": "Metrics, logs and size alarm", "status": "todo"},
+       {"id": "T7.5", "title": "Metrics, logs and size alarm", "status": "in_progress"},
        {"id": "T7.6", "title": "Verify M7", "status": "todo"}
      ]},
     {"id": "M8", "title": "Expand", "status": "todo", "tasks": []}

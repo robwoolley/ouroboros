@@ -293,6 +293,15 @@ list and needs Rob's OK. The dry run must be no more than 7 days old. Its report
 Manifests expire after 180 days, so a target not built in that time loses this
 protection (D44).
 
+Build metrics (M7, T7.5, D42) come from cache-writing jobs on `main` only, sent
+by the host with the write role to CloudWatch namespace `ouroboros/ci`:
+`SstateWanted` and `SstateMissed` (count) and `BuildSeconds` (the build step's time, including a `FETCH_ALL`
+fetch), each with the
+dimensions `Release` (the Yocto release) and `Target` (`ros-image-core`, or
+`other` for any other target). Those jobs also upload their build logs, the same
+files as the log artifact, to `logs/<run-id>/<attempt>-<job>/`. A failure to send either warns
+and does not change the job's result.
+
 ## 4. Agent roster
 
 The spec's eleven roles are kept, but they are grouped into fewer Claude
@@ -522,7 +531,7 @@ Details and setup steps are in [monitoring.md](monitoring.md).
 | Unexpected spend | Cost Anomaly Detection, daily e-mail | M0 |
 | Spend by stack and agent | Cost Explorer grouped by `owner` and `env` tags | M2 |
 | Per-run results | GitHub job summary: sstate wanted/local/mirror/missed, duration, image digest | M1 (dry run), M5 (builds) |
-| Build health over time | CloudWatch dashboard: runner launches, Spot interruptions, job duration, sstate hit rate, bucket size by prefix | M3; build metrics M7 (D32) |
+| Build health over time | CloudWatch dashboard: runner launches, Spot interruptions, job duration, sstate hit rate, bucket size | M3; build metrics M7 (D32) |
 | Project progress | `docs/status.json` feeding a dashboard of milestones, tests, hit rate and spend | M0 onward |
 
 ## Changes from the original spec

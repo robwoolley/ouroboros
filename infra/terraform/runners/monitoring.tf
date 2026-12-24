@@ -73,9 +73,11 @@ data "aws_iam_policy_document" "alarms_topic" {
       # Not "<prefix>*": the prod prefix "ouroboros-" would also match sandbox
       # alarms ("ouroboros-sandbox-..."). Every alarm name here continues with a
       # pool name or "launches-per-day", which the sandbox prefix cannot match.
+      # "cache-bucket-size" is the storage stack's alarm (T7.5), an exact name.
       values = concat(
         [for p in local.pools : "arn:${local.part}:cloudwatch:${var.region}:${local.acct}:alarm:${local.prefix}${p}-*"],
         ["arn:${local.part}:cloudwatch:${var.region}:${local.acct}:alarm:${local.prefix}launches-per-day"],
+        ["arn:${local.part}:cloudwatch:${var.region}:${local.acct}:alarm:${local.prefix}cache-bucket-size"],
       )
     }
   }

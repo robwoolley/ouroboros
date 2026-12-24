@@ -77,8 +77,9 @@ bucket are not proposed (they bill per event).
 | --- | --- | --- |
 | GitHub job summary | For every run: image digest, layer commits, task counts; from M5 also bitbake's sstate summary (wanted, local, mirror, missed, hit %) and duration | M1 (dry run), M5 |
 | Artifacts and `logs/<run-id>/` | Cooker logs, resolved kas config, `local.conf`; buildstats from M5 (S3 `logs/` keeps 30 days) | M1 (artifacts), M7 (S3, D32) |
-| CloudWatch dashboard `ouroboros` | Runner launches and terminations, Spot interruption notices (EventBridge), job duration, sstate hit rate and misses (custom metrics the build job puts with `put-metric-data`), bucket size and object count by prefix (S3 storage metrics, daily), Lambda errors from the runner module | M3 (runners), M7 (build metrics, D32) |
-| CloudWatch alarms | Runner stack (M3, T3.6): see the next section. Bucket over a size threshold: M7 (D32) | M3, M7 |
+| CloudWatch dashboard `<prefix>runners` | Runner launches, Spot interruption notices (EventBridge), queues, Lambda errors from the runner module | M3 |
+| CloudWatch dashboard `<prefix>cache` | Bucket size and object count (whole bucket), sstate hit rate, wanted and missed, build duration | M7 (D32), see "Cache dashboard and size alarm" |
+| CloudWatch alarms | Runner stack (M3, T3.6): see the next section. Bucket over 100 GB: storage stack, M7 (D32) | M3, M7 |
 | buildstats | `pybootchartgui` or `buildstats-diff` on two runs' buildstats to see where time went; Rob's `bbdash` may be able to read them | M5 |
 
 ### Runner dashboard and alarms (T3.6)
@@ -144,9 +145,41 @@ What EC2 and the module do not provide, and what was done instead:
 - **Job wait time** is not available: the queue message is deleted once
   scale-up handles it, while the runner is still booting.
 
-Up to three CloudWatch dashboards and ten alarms are free; custom metrics
-cost about $0.30 each a month, so the build job publishes only a handful
-(hit rate, misses, wanted tasks, duration).
+### Cache dashboard and size alarm (T7.5)
+
+Built in `infra/terraform/storage/monitoring.tf`, per workspace.
+
+- **Alarm `<prefix>cache-bucket-size`:** `AWS/S3` `BucketSizeBytes`
+  (`StandardStorage`, one point a day) above 100 GB (2^30 bytes each,
+  `cache_size_alarm_gb`). ALARM and OK go to `<prefix>runner-alarms`; missing
+  data keeps the current state. It reacts a day or more late, so it is a
+  housekeeping signal, not a spend limit. The topic's policy (runners stack)
+  lists this alarm by name. To test delivery, with Rob's OK:
+  `aws cloudwatch set-alarm-state --alarm-name <prefix>cache-bucket-size --state-value ALARM --state-reason test`
+  and check that the e-mail arrives.
+- **Dashboard `<prefix>cache`:** bucket size and object count, sstate hit rate,
+  wanted and missed, and build duration. S3's free storage metrics are per
+  bucket, not per prefix; per-prefix figures would need paid Storage Lens
+  metrics or a listing job, neither of which is built.
+- **Build metrics:** namespace `ouroboros/ci`, `SstateWanted`, `SstateMissed`,
+  `BuildSeconds`, dimensions `Release` and `Target` (spec 3.4), from
+  cache-writing jobs on `main` only (D42). Hit rate is derived on the dashboard
+  as (wanted - missed) / wanted. There is no environment dimension, so sandbox
+  and prod would share these series.
+
+Cost a month, at public list prices (not measured):
+
+| Item | Sandbox only | Sandbox and prod |
+| --- | --- | --- |
+| Size alarm ($0.10; the account's ten free alarms are already used by the runners) | $0.10 | $0.20 |
+| Custom metrics: 3 names x 2 targets = 6 series per release (ten free, then $0.30) | $0 | $0 (shared series) |
+| Dashboards (three free, then $3) | $0 (2 of 3) | $3 (4 dashboards) |
+| `PutMetricData` calls, S3 storage metrics | $0 | $0 |
+| `logs/<run-id>/`, expired after 30 days ($0.023 per GB-month) | a few cents | a few cents |
+
+A second release doubles the series to 12, about $0.60 over the free ten.
+Before applying `prod`, decide whether to merge the two dashboards of a
+workspace to stay within three.
 
 ## Project progress
 
