@@ -25,7 +25,7 @@ The S3 sstate cache stays bounded without hurting the hit rate.
   since last use, so objects of failed or interrupted builds, which no manifest
   names, go after 14 days; accepted.
 - **Refuse when unsure** (D39). Nothing is deleted for a release without a
-  complete manifest from the last 30 days, if any manifest or listing cannot be
+  complete `ros-image-core` manifest from the last 30 days, if any manifest or listing cannot be
   fully read, or if more than half of the release's objects would go.
 - **Dry run by default.** The weekly run only reports. A real deletion is a
   manual dispatch that names the dry run Rob saw and deletes nothing outside
