@@ -38,11 +38,10 @@ repository without the setting would need the classic form
 (`repo:OWNER/REPO:...`); the mutable form is not accepted alongside, as it is
 looser and would not match anyway.
 
-**Unverified:** GitHub's OIDC documentation shows the immutable form only for
+GitHub's OIDC documentation shows the immutable form only for
 `sub` and does not say that `job_workflow_ref` changes
-(`OWNER/REPO/.github/workflows/FILE@REF` in its example). The pins are kept as
-they are, but the claim format under immutable subject is unconfirmed for the
-write and prune roles until they are first used; if it differs they fail closed.
+(`OWNER/REPO/.github/workflows/FILE@REF` in its example). Both the write and the prune pins have since matched in real runs
+(a cache seed and a prune dry run, 2026-12-24), so the claim has this form here.
 
 All roles also require `aud` = `sts.amazonaws.com`, and the immutable
 `repository_id` and `repository_owner_id`, so a renamed or re-created repository
@@ -56,8 +55,8 @@ The `job_workflow_ref` pins on write and prune are mandatory (variables
 non-empty and wildcard-free; the full ref is built from `github_owner` and
 `github_repo`; there is no way to switch a pin off). Notes:
 
-- The pins name files on `main`: until `sstate-prune.yml` is merged there, the prune
-  role cannot be assumed, which fails closed.
+- The pins name files on `main`: a copy of a workflow on another ref cannot
+  assume these roles.
 - A job that uses `environment:` has `sub` of the form `...:environment:NAME`, which
   would not match; change the trust policy deliberately if M7 does that.
 - A job that calls a reusable workflow gets `job_workflow_ref` of the called
