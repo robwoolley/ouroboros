@@ -1,0 +1,211 @@
+# M7 (T7.3): run the sstate pruner (ci/scripts/sstate-prune.py, T7.2) on a
+# GitHub-hosted runner. The report goes to the job summary and an artifact.
+#
+# The weekly run is always a dry run, and so is a dispatch with no inputs:
+#   gh workflow run sstate-prune.yml --ref main
+# A delete removes S3 objects for good and needs Rob's OK every time (spec 7.3,
+# D40). It names a successful dry run of this workflow and the sha256 of the
+# delete list that was approved, copied from that run's summary by the person
+# dispatching:
+#   gh workflow run sstate-prune.yml --ref main -f dry_run_id=ID -f delete_list_sha256=HEX
+# Start a new dispatch to try again: a re-run of a delete is refused.
+#
+# The file name is fixed: the prune role's trust policy names sstate-prune.yml.
+# Needs the repository secrets AWS_ROLE_PRUNE and CI_BUCKET (D22) and the
+# variable CI_REGION. The repository is public: no step prints the bucket name
+# or the role ARN.
+
+name: sstate-prune
+
+on:
+  schedule:
+    # Mondays 06:17 UTC.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run_id:
+        description: "delete only: run ID of the approved dry run (empty: dry run)"
+        default: ""
+      delete_list_sha256:
+        description: "delete only: sha256 of the approved delete list (empty: dry run)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  prune:
+    if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    # The release's build queue, shared with build.yml and cache-seed.yml and
+    # their retries (D28), so that no prune runs beside a job that writes the
+    # cache. The queue holds one pending run, so a prune can displace a queued
+    # build, or be displaced; accepted. Any other ref has a group of its own.
+    concurrency:
+      group: ${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || format('cache-skipped-{0}', github.run_id) }}
+      cancel-in-progress: false
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      id-token: write
+      # To read the named dry run and download its report.
+      actions: read
+    defaults:
+      run:
+        # bash with -eo pipefail.
+        shell: bash
+    env:
+      # Must match the concurrency group above and build.yml.
+      YOCTO_RELEASE: wrynose
+    steps:
+      - name: Check configuration and inputs
+        id: config
+        env:
+          BUCKET: ${{ secrets.CI_BUCKET }}
+          REGION: ${{ vars.CI_REGION }}
+          ROLE_ARN: ${{ secrets.AWS_ROLE_PRUNE }}
+          DRY_RUN_ID: ${{ inputs.dry_run_id }}
+          DELETE_LIST_SHA256: ${{ inputs.delete_list_sha256 }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 2
+          }
+          for name in BUCKET REGION ROLE_ARN; do
+            [ -n "${!name}" ] || fail "A required setting is not set (secrets CI_BUCKET and AWS_ROLE_PRUNE, variable CI_REGION): $name."
+          done
+          # Mask first so that a failed check below cannot leak the value.
+          echo "::add-mask::$BUCKET"
+          echo "::add-mask::$ROLE_ARN"
+          [[ "$BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || fail "CI_BUCKET is not a valid bucket name."
+          [[ "$REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || fail "CI_REGION is not a valid region name."
+          [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]] || fail "AWS_ROLE_PRUNE is not a valid role ARN."
+
+          mode=dry-run
+          if [ -n "$DRY_RUN_ID$DELETE_LIST_SHA256" ]; then
+            [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || fail "Only a manual dispatch can delete."
+            if [ -z "$DRY_RUN_ID" ] || [ -z "$DELETE_LIST_SHA256" ]; then
+              fail "A delete needs both dry_run_id and delete_list_sha256."
+            fi
+            [[ "$DRY_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || fail "dry_run_id is not a run ID."
+            [[ "$DELETE_LIST_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
+              fail "delete_list_sha256 is not 64 lower-case hex digits."
+            [ "$GITHUB_RUN_ATTEMPT" = 1 ] || fail "A delete is not re-run: dispatch again, with a new OK."
+            mode=delete
+          fi
+          echo "mode: $mode"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+      - name: Check out ouroboros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # D40: the pruner cannot tell where --dry-run-dir came from, so this step
+      # does, before it names the run as verified. ci/scripts/check-sstate-prune.py
+      # runs this block with a stub gh.
+      - name: Verify the named dry run and fetch its report
+        id: origin
+        if: steps.config.outputs.mode == 'delete'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN_ID: ${{ inputs.dry_run_id }}
+        run: |
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          [[ "$DRY_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || fail "dry_run_id is not a run ID."
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DRY_RUN_ID")" || fail "The named run cannot be read."
+          field() { jq -r "$1" <<<"$run"; }
+          want() {
+            [ "$(field "$1")" = "$2" ] || fail "The named run is not acceptable: $1 is not $2."
+          }
+          want .id "$DRY_RUN_ID"
+          want .repository.full_name "$GITHUB_REPOSITORY"
+          want .head_repository.full_name "$GITHUB_REPOSITORY"
+          want .path .github/workflows/sstate-prune.yml
+          want .head_branch main
+          want .status completed
+          want .conclusion success
+          event="$(field .event)"
+          [ "$event" = schedule ] || [ "$event" = workflow_dispatch ] ||
+            fail "The named run is not acceptable: its event is neither schedule nor workflow_dispatch."
+          # A tag can be called main too: the commit that ran must be on main.
+          sha="$(field .head_sha)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "The named run has no commit."
+          relation="$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" --jq .status)" ||
+            fail "The named run's commit cannot be compared with main."
+          [ "$relation" = identical ] || [ "$relation" = ahead ] || fail "The named run's commit is not on main."
+          # The API describes the latest attempt; take that attempt's report.
+          attempt="$(field .run_attempt)"
+          [[ "$attempt" =~ ^[1-9][0-9]{0,5}$ ]] || fail "The named run has no attempt number."
+          dir="$(mktemp -d "${RUNNER_TEMP:?}/dry-run.XXXXXX")"
+          gh run download "$DRY_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "sstate-prune-report-$attempt" --dir "$dir" || fail "The named run's report cannot be downloaded."
+          for name in report.json delete-list.txt; do
+            if [ ! -f "$dir/$name" ] || [ -L "$dir/$name" ]; then
+              fail "The named run's report has no $name."
+            fi
+          done
+          jq -e --arg attempt "$attempt" '.mode == "dry-run" and .status == "ok" and .run_attempt == $attempt' \
+            "$dir/report.json" > /dev/null || fail "The report is not that of a successful dry run by that attempt."
+          {
+            echo "dir=$dir"
+            echo "run_id=$DRY_RUN_ID"
+          } >> "$GITHUB_OUTPUT"
+          echo "dry run $DRY_RUN_ID, attempt $attempt: verified"
+
+      # Just before the script: the role's sessions last at most an hour.
+      - name: Assume the prune role through OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_PRUNE }}
+          aws-region: ${{ vars.CI_REGION }}
+          audience: sts.amazonaws.com
+          role-session-name: ouroboros-prune-${{ github.run_id }}
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+          # Fail fast on a refusal; the default retries 12 times (about 3 minutes).
+          retry-max-attempts: 2
+
+      - name: Prune
+        # Inside the session's hour, so that the script is not cut off by it.
+        timeout-minutes: 55
+        env:
+          CI_BUCKET: ${{ secrets.CI_BUCKET }}
+          CI_REGION: ${{ vars.CI_REGION }}
+          MODE: ${{ steps.config.outputs.mode }}
+          DRY_RUN_ID: ${{ inputs.dry_run_id }}
+          # From the person dispatching only, never from the downloaded report.
+          DELETE_LIST_SHA256: ${{ inputs.delete_list_sha256 }}
+          # Empty unless the origin check above passed.
+          DRY_RUN_DIR: ${{ steps.origin.outputs.dir }}
+          PRUNE_VERIFIED_RUN_ID: ${{ steps.origin.outputs.run_id }}
+        run: |
+          args=(--out "${RUNNER_TEMP:?}/prune-report")
+          if [ "$MODE" = delete ]; then
+            args+=(--delete --dry-run-id "$DRY_RUN_ID" --dry-run-dir "$DRY_RUN_DIR"
+              --delete-list-sha256 "$DELETE_LIST_SHA256")
+          fi
+          python3 -I -B ci/scripts/sstate-prune.py "${args[@]}"
+
+      - name: How to delete this list
+        if: success() && steps.config.outputs.mode == 'dry-run'
+        run: |
+          {
+            echo
+            echo "This is dry run $GITHUB_RUN_ID. Deleting its list needs Rob's OK (spec 7.3): dispatch"
+            echo "sstate-prune.yml on main with that run ID and the delete list's sha256 shown above."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        # A refused or failed run has a report too.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # The origin check above downloads by this name.
+          name: sstate-prune-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prune-report
+          if-no-files-found: warn
+          retention-days: 30

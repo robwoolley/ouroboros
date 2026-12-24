@@ -56,8 +56,8 @@ The `job_workflow_ref` pins on write and prune are mandatory (variables
 non-empty and wildcard-free; the full ref is built from `github_owner` and
 `github_repo`; there is no way to switch a pin off). Notes:
 
-- `build.yml`, `cache-seed.yml` and `sstate-prune.yml` do not exist yet. Until they
-  do, the write and prune roles cannot be assumed, which fails closed.
+- The pins name files on `main`: until `sstate-prune.yml` is merged there, the prune
+  role cannot be assumed, which fails closed.
 - A job that uses `environment:` has `sub` of the form `...:environment:NAME`, which
   would not match; change the trust policy deliberately if M7 does that.
 - A job that calls a reusable workflow gets `job_workflow_ref` of the called
@@ -69,7 +69,8 @@ Fork PRs get no OIDC token at all (D21).
 
 - read: `s3:GetObject` on the bucket's objects; `s3:ListBucket`, `s3:GetBucketLocation` on the bucket.
 - write: read, plus `s3:PutObject`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts` under `sstate/`, `downloads/`, `manifests/`, `logs/`, `hashserv/` only, and `s3:ListBucketMultipartUploads`. Not `smoke/`.
-- prune: `s3:ListBucket` plus `s3:DeleteObject` under `sstate/` and `downloads/`.
+- prune: `s3:ListBucket` on the bucket, `s3:GetObject` under `manifests/` only, and `s3:DeleteObject` under `sstate/` only (D41).
+  It cannot write anything, read `sstate/` objects or delete `downloads/`.
 
 `cache_bucket_name` is a variable (no remote-state coupling), so each workspace's
 roles reach only that workspace's bucket. Max session is one hour.
