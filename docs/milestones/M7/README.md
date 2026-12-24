@@ -48,8 +48,8 @@ offline before then; the gate runs wait (D43).
 
 Cost: writing and reviewing costs nothing on AWS. The prune runs on a
 GitHub-hosted runner (D41) and makes a few S3 requests. T7.1 and T10 need
-builds on paid runners. The bucket size alarm and a few custom metrics should
-cost cents a month (not yet estimated). Each paid run, each `tofu apply` and
+builds on paid runners. The bucket size alarm costs about $0.10 a month in `sandbox` (estimate in
+[monitoring.md](../../monitoring.md)). Each paid run, each `tofu apply` and
 each real prune needs Rob's OK.
 
 Not in M7: pruning `downloads/` (including the duplicate uploads seen in M5),
@@ -77,4 +77,5 @@ time; T7.6 last.
 
 The manifest script was brought forward to M5 (T5.4). T7.1 is done: on a runner, a warm build's list matched what a from-source
 build of `glibc` produced. The new manifest writer has since run in a seed. T7.2 and T7.3 are done: the
-first dry run succeeded with nothing to delete.
+first dry run succeeded with nothing to delete. T7.5 is applied and had its first
+run.
