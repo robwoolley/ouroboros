@@ -59,20 +59,20 @@
        {"id": "T5.8", "title": "Verify M5", "status": "done"},
        {"id": "T5.9", "title": "Mirror shallow git sources", "status": "done"}
      ]},
-    {"id": "M6", "title": "Spot resilience", "status": "in_progress", "tasks": [
+    {"id": "M6", "title": "Spot resilience", "status": "done", "tasks": [
        {"id": "T6.1", "title": "Watcher and clean stop", "status": "done"},
        {"id": "T6.2", "title": "Upload and save after an interruption", "status": "done"},
        {"id": "T6.3", "title": "Retry on on-demand", "status": "done"},
        {"id": "T6.4", "title": "FIS experiment", "status": "done"},
        {"id": "T6.5", "title": "Interruption test", "status": "done"},
-       {"id": "T6.6", "title": "Verify M6", "status": "todo"}
+       {"id": "T6.6", "title": "Verify M6", "status": "done"}
      ]},
     {"id": "M7", "title": "Cache ops", "status": "todo", "tasks": []},
     {"id": "M8", "title": "Expand", "status": "todo", "tasks": []}
   ],
   "tests": {
     "T01": "pass", "T02": null, "T03": null, "T04": "pass", "T05": "pass", "T06": "pass",
-    "T07": null, "T08": "pass", "T09": null, "T10": null, "T11": null, "T12": null, "T13": "pass"
+    "T07": "pass", "T08": "pass", "T09": null, "T10": null, "T11": null, "T12": null, "T13": "pass"
   },
   "status_values": ["todo", "drafted", "in_progress", "done", "blocked"]
 }
