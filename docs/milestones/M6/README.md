@@ -1,6 +1,6 @@
 # M6: Spot resilience
 
-Status: in progress · Gate: T07
+Status: done · Gate: T07 pass
 
 ## Objective
 
@@ -84,7 +84,7 @@ D35 to D37 in [decisions.md](../../decisions.md) were accepted on 2026-12-23.
 | T6.3 Retry on on-demand | workflows | done | [T6.3](T6.3-retry.md) |
 | T6.4 FIS experiment | infra | done | [T6.4](T6.4-fis.md) |
 | T6.5 Interruption test | orchestrator | done | [T6.5](T6.5-interruption-test.md) |
-| T6.6 Verify M6 | verifier | todo | [T6.6](T6.6-verify.md) |
+| T6.6 Verify M6 | verifier | done | [T6.6](T6.6-verify.md) |
 
 Order: T6.1, then T6.2 and T6.3; T6.4 at any time; T6.5 after all four.
 
@@ -92,5 +92,24 @@ Order: T6.1, then T6.2 and T6.3; T6.4 at any time; T6.5 after all four.
 
 T6.1 to T6.3 are written and tested offline; one `zlib-native` run on a runner
 (51452955014) passed with no interruption. The interruption test (T6.5) passed at the first
-attempt: the job reported 75 and the on-demand retry passed. The gate has not
-been verified (T6.6).
+attempt: the job reported 75 and the on-demand retry passed. The verifier then
+passed the gate (T6.6).
+
+## Gate result
+
+2026-12-24 UTC, `main` at e85b8b6, sandbox. **T07 pass**
+([run 51484588081](https://github.com/robwoolley/ouroboros/actions/runs/51484588081),
+`clang-native`, Yocto CDN off). One run and one FIS experiment, no reruns.
+
+- A notice about 7 minutes into `do_compile`: bitbake had exited about 20 s
+  after it, the hash database was saved at about 23 s and the job ended at
+  about 27 s. The retry job ran, which it does only on result 75.
+- 326 new sstate objects were in S3, all uploaded before the notice.
+- The on-demand retry restored them (277 wanted, 1 missed) and passed; its job
+  took 22 minutes.
+- Afterwards no instance was left in any state up to stopped. AWS Budgets
+  showed $5.73 of $100 for the month (the figure lags).
+
+Not exercised: draining a non-empty outbox, the host's forced container stop, a
+task that ignores SIGTERM, a notice before the build starts, `seed-retry`, a
+lost runner, and a retry waiting on the build queue or the on-demand cap.
