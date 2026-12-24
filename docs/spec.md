@@ -253,7 +253,7 @@ repository.
 | --- | --- | --- |
 | `sstate/<release>/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
 | `downloads/` | main and seed jobs, host upload of the outbox (D27) | all jobs |
-| `manifests/<release>/<distro>/<branch>/<target>/<run-id>-<attempt>.txt.zst` | every successful main or seed job; this key and its content apply from T7.1 (D38): it names every sstate object the target's task graph refers to | pruner |
+| `manifests/<release>/<distro>/<branch>/<target>/<run-id>-<attempt>.txt.zst` | every successful main or seed job; this key and its content apply from T7.1 (D38): it names every sstate object the target's task graph refers to; a target with no sstate task writes none | pruner |
 | `logs/<run-id>/` | cache-writing jobs on `main`, from M7 (D32, D42) | people |
 | `hashserv/<release>/db.sqlite.zst` | main and seed jobs (phase 1) | all jobs |
 | `hashserv/<release>/backup/<date>.sqlite.zst` | hashserv host, daily (later) | restore only |
