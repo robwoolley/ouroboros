@@ -8,20 +8,28 @@ The S3 sstate cache stays bounded without hurting the hit rate.
 
 ## Method
 
-- **Manifests say what is in use.** Every successful trusted build already
-  uploads one (T5.4). M7 adds the target to the key (D38), so that small manual
-  builds cannot push a seed's manifest out of the keep set.
-- **Keep set, per release.** The union of the newest 3 manifests per distro,
-  branch and target, plus every manifest from the last 30 days. Only
-  `sstate/<release>/` is compared with that release's manifests (D28). An
-  archive and its `.siginfo` are kept or deleted together.
+- **A manifest must name everything a build depends on**, not only what it
+  restored. Today's manifest (T5.4) lists the local `SSTATE_DIR`, and a warm
+  build does not fetch objects it has no need to restore. Pruning on such lists
+  would delete objects that the next change needs. T7.1 makes the manifest the
+  full list from bitbake's task graph for the target (D38). Whether bitbake can
+  give that list is not yet shown; if it cannot, T7.1 comes back to Rob before
+  anything else is built on it.
+- **Keep set, per release.** The newest 3 complete manifests per distro, branch
+  and target, plus every manifest from the last 30 days, plus **every** old
+  manifest (made before T7.1) until it expires, which protects the cold seed's
+  list. Only `sstate/<release>/` is compared with that release's manifests
+  (D28). An archive and its `.siginfo` are kept or deleted together.
 - **Delete** `sstate/` objects outside the keep set and older than 14 days.
-  `downloads/` and `hashserv/` are not pruned.
-- **Refuse when unsure.** Nothing is deleted if a release has no readable
-  manifest, a manifest cannot be fully read, or the run would delete more than
-  a set share of the release's objects (D39).
+  `downloads/` and `hashserv/` are not pruned. Age is time since upload, not
+  since last use, so objects of failed or interrupted builds, which no manifest
+  names, go after 14 days; accepted.
+- **Refuse when unsure** (D39). Nothing is deleted for a release without a
+  complete manifest from the last 30 days, if any manifest or listing cannot be
+  fully read, or if more than half of the release's objects would go.
 - **Dry run by default.** The weekly run only reports. A real deletion is a
-  manual dispatch that asks for it, with Rob's OK each time (D40).
+  manual dispatch that names the dry run Rob saw and deletes nothing outside
+  that list (D40).
 - **No running alongside a build.** The prune workflow joins the release's
   build queue (D28).
 - **Report** in the job summary and as an artifact; the prune role stays unable
@@ -29,15 +37,21 @@ The S3 sstate cache stays bounded without hurting the hit rate.
 - **Metrics and logs** (D32): build metrics, `logs/<run-id>/` and a bucket size
   alarm. Not needed by the gate, so they come after the pruner (D42).
 
+Contract changes, made in the spec once the decisions are accepted: the manifest
+key and content (3.4); the prune role gains read of `manifests/` and loses
+delete of `downloads/` (3.5); the new secret `AWS_ROLE_PRUNE` (3.3); the write
+role gains `cloudwatch:PutMetricData` (3.5); logs come from writing jobs only
+(3.4).
+
 Timing: the cache was emptied and reseeded on 2026-12-23 and -24, so no object
 is 14 days old before about 2027-01-06. The code can be written and tested
 offline before then; the gate runs wait (D43).
 
 Cost: writing and reviewing costs nothing on AWS. The prune runs on a
-GitHub-hosted runner (D41) and makes a few S3 requests. T10 needs a rebuild of
-T05's commit on a paid runner. The bucket size alarm and a few custom metrics
-should cost cents a month (not yet estimated). Each paid run, each
-`tofu apply` and each real prune needs Rob's OK.
+GitHub-hosted runner (D41) and makes a few S3 requests. T7.1 and T10 need
+builds on paid runners. The bucket size alarm and a few custom metrics should
+cost cents a month (not yet estimated). Each paid run, each `tofu apply` and
+each real prune needs Rob's OK.
 
 Not in M7: pruning `downloads/` (including the duplicate uploads seen in M5),
 pruning `hashserv/`, a second release, the prod workspace.
@@ -51,9 +65,9 @@ Rob's answer before the tasks that depend on them start.
 
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
-| T7.1 Target in the manifest key | cache-ops | todo | [T7.1](T7.1-manifest-key.md) |
+| T7.1 Complete manifests | cache-ops | todo | [T7.1](T7.1-complete-manifests.md) |
 | T7.2 Pruner | cache-ops | todo | [T7.2](T7.2-pruner.md) |
-| T7.3 Prune workflow | cache-ops, workflows (`check-workflows.sh`) | todo | [T7.3](T7.3-prune-workflow.md) |
+| T7.3 Prune role and workflow | infra (IAM), cache-ops, workflows (`check-workflows.sh`) | todo | [T7.3](T7.3-prune-workflow.md) |
 | T7.4 Dry run and first real prune | orchestrator | todo | [T7.4](T7.4-first-prune.md) |
 | T7.5 Metrics, logs and size alarm | infra, workflows | todo | [T7.5](T7.5-metrics-logs.md) |
 | T7.6 Verify M7 | verifier | todo | [T7.6](T7.6-verify.md) |

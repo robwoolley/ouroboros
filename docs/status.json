@@ -68,9 +68,9 @@
        {"id": "T6.6", "title": "Verify M6", "status": "done"}
      ]},
     {"id": "M7", "title": "Cache ops", "status": "in_progress", "tasks": [
-       {"id": "T7.1", "title": "Target in the manifest key", "status": "todo"},
+       {"id": "T7.1", "title": "Complete manifests", "status": "todo"},
        {"id": "T7.2", "title": "Pruner", "status": "todo"},
-       {"id": "T7.3", "title": "Prune workflow", "status": "todo"},
+       {"id": "T7.3", "title": "Prune role and workflow", "status": "todo"},
        {"id": "T7.4", "title": "Dry run and first real prune", "status": "todo"},
        {"id": "T7.5", "title": "Metrics, logs and size alarm", "status": "todo"},
        {"id": "T7.6", "title": "Verify M7", "status": "todo"}
