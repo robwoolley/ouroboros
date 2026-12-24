@@ -7,6 +7,7 @@ Run: python3 -I ci/scripts/check-sstate-prune.py
 """
 
 import datetime
+import hashlib
 import json
 import os
 import shutil
@@ -20,7 +21,7 @@ SCRIPT = os.path.join(SCRIPTS, "sstate-prune.py")
 BUCKET = "stub-bucket-name"
 
 FAKE_AWS = r'''#!/usr/bin/env python3
-import json, os, shutil, sys
+import glob, json, os, shutil, sys
 
 root = os.environ["STUB_DIR"]
 args = sys.argv[1:]
@@ -65,6 +66,8 @@ if command == "list-objects-v2":
                                "LastModified": bucket[k]["time"]} for k in page]
     if answer["IsTruncated"] and fault != "no_token":
         answer["NextContinuationToken"] = str(start + size)
+    if fault == "same_token" and answer["IsTruncated"]:
+        answer["NextContinuationToken"] = str(size)
     if fault == "no_truncated":
         del answer["IsTruncated"]
     if fault == "short_count":
@@ -92,10 +95,18 @@ elif command == "delete-objects":
         log.write(json.dumps(keys) + "\n")
     with open(os.path.join(root, "batches.jsonl")) as log:
         number = len(log.readlines())
+    logged = set()
+    for path in glob.glob(os.path.join(root, "..", "out*", "attempted.txt")):
+        with open(path) as log:
+            logged.update(log.read().split())
+    if not set(keys) <= logged:
+        open(os.path.join(root, "unlogged"), "w").close()
     if faults.get("delete_call_fails") == number:
         fail()
     bad = [k for k in keys if k in faults.get("delete_errors", [])]
     good = [k for k in keys if k not in bad]
+    silent = [k for k in good if k in faults.get("delete_silent", [])]
+    good = [k for k in good if k not in silent]
     for k in good:
         bucket.pop(k, None)
     with open(os.path.join(root, "bucket.json"), "w") as f:
@@ -140,11 +151,12 @@ class PruneTest(unittest.TestCase):
 
     # ---- Building the bucket ----
 
-    def put(self, key, data, days):
+    def put(self, key, data, days, when=None):
         number = str(len(os.listdir(os.path.join(self.stub, "data"))))
         with open(os.path.join(self.stub, "data", number), "wb") as f:
             f.write(data)
-        when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+        when = when or (datetime.datetime.now(datetime.timezone.utc)
+                        - datetime.timedelta(days=days))
         self.bucket[key] = {"size": len(data), "time": when.isoformat(), "data": number}
 
     def obj(self, relpath, days, siginfo=True, siginfo_days=None, release="wrynose"):
@@ -206,11 +218,16 @@ class PruneTest(unittest.TestCase):
         with open(os.path.join(out, "delete-list.txt"), encoding="ascii") as f:
             return f.read().splitlines(), report, out
 
-    def delete(self, dry_out, run_id="900", env=None, save=True):
+    def digest(self, dry_out):
+        with open(os.path.join(dry_out, "delete-list.txt"), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    def delete(self, dry_out, run_id="900", env=None, save=True, sha256=None):
         changes = {"GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
                    "GITHUB_RUN_ID": "901", "PRUNE_VERIFIED_RUN_ID": run_id}
         changes.update(env or {})
         return self.run_script("--delete", "--dry-run-id", run_id, "--dry-run-dir", dry_out,
+                               "--delete-list-sha256", sha256 or self.digest(dry_out),
                                env=changes, save=save)
 
     def calls(self):
@@ -298,6 +315,24 @@ class PruneTest(unittest.TestCase):
         self.assertEqual(report["manifests"]["read"], 11)
         self.assertEqual(len(report["manifests"]["used"]), 10)
 
+    def test_newest_is_by_upload_time_before_run_id(self):
+        self.manifest(self.used)
+        # The lowest run ID was uploaded last, as after a re-run of an old run.
+        for run, days in ((1, 40), (2, 50), (3, 60), (4, 70)):
+            self.obj(name("run%d" % run), days=90)
+            self.manifest([name("run%d" % run)], days=days, target="glibc", run=run)
+        self.assertEqual(self.dry()[0], self.keys(name("run4")))
+
+    def test_two_attempts_of_one_run_uploaded_in_the_same_second(self):
+        self.manifest(self.used)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        for label, days, run, attempt in (("a", 40, 9, 1), ("b", 50, 8, 1),
+                                          ("first", 60, 7, 1), ("second", 60, 7, 2)):
+            self.obj(name(label), days=90)
+            key = self.manifest([name(label)], target="glibc", run=run, attempt=attempt)
+            self.bucket[key]["time"] = (now - datetime.timedelta(days=days)).isoformat()
+        self.assertEqual(self.dry()[0], self.keys(name("first")))
+
     def test_old_key_manifests_are_all_kept(self):
         self.manifest(self.used)
         for run in range(1, 6):
@@ -334,7 +369,23 @@ class PruneTest(unittest.TestCase):
 
     def test_manifest_names_nothing_in_the_cache(self):
         self.manifest([name("elsewhere")])
-        self.assert_refused("is in the cache")
+        self.assert_refused("no other object")
+
+    def test_each_kind_of_name_needs_a_match(self):
+        native = name("native", directory="universal/ab/cd")
+        self.deletable()
+        # universal/ named but none there; then the other way round.
+        key = self.manifest(self.used + [native])
+        self.assert_refused("no universal/ object")
+        del self.bucket[key]
+        self.obj(native, days=100)
+        key = self.manifest([native, name("elsewhere")])
+        self.assert_refused("no other object")
+        del self.bucket[key]
+        # One match of each, over two manifests.
+        self.manifest([native, name("elsewhere")])
+        self.manifest(self.used, run=2)
+        self.dry()
 
     def test_more_than_half(self):
         self.manifest(self.used)
@@ -420,6 +471,11 @@ class PruneTest(unittest.TestCase):
                     self.faults = {"page_size": 2, "list": {prefix: fault}}
                     self.assert_refused("listing " + prefix)
 
+    def test_repeated_continuation_token(self):
+        self.manifest(self.used)
+        self.faults = {"page_size": 2, "list": {"sstate/wrynose/": "same_token"}}
+        self.assert_refused("cannot be continued")
+
     # ---- Delete runs ----
 
     def test_delete_run(self):
@@ -433,8 +489,83 @@ class PruneTest(unittest.TestCase):
         self.assertEqual(report["dry_run_id"], "900")
         self.assertEqual(self.now_in_bucket(),
                          set(self.bucket) - set(self.keys(*stale)))
+        for file in ("deleted.txt", "attempted.txt"):
+            with open(os.path.join(dout, file), encoding="ascii") as f:
+                self.assertEqual(sorted(f.read().split()), self.keys(*stale))
+        self.assertFalse(os.path.exists(os.path.join(self.stub, "unlogged")))
+
+    def test_delete_needs_the_approved_digest(self):
+        self.manifest(self.used)
+        stale = self.deletable()
+        self.obj(name("young"), days=1)
+        summary = os.path.join(self.tmp, "summary.md")
+        _, report, out = self.dry(env={"GITHUB_STEP_SUMMARY": summary})
+        approved = report["delete_list"]["sha256"]
+        self.assertEqual(approved, self.digest(out))
+        with open(summary, encoding="utf-8") as f:
+            self.assertIn("Delete list: count 2, sha256 `%s`" % approved, f.read())
+        code, output, _, _ = self.delete(out, sha256="0" * 64)
+        self.assertEqual(code, 1, output)
+        self.assertIn("not the approved one", output)
+        # Another list whose own report agrees with it, under the same run ID.
+        self.rewrite_dry_run(out, self.keys(stale[0])[:1])
+        code, output, result, _ = self.delete(out, sha256=approved)
+        self.assertEqual((code, result["status"]), (1, "refused"), output)
+        self.assertIn("not the approved one", result["reason"])
+        for bad in ("", "abc", approved.upper()):
+            with self.subTest(bad=bad):
+                code, output, _, _ = self.run_script(
+                    "--delete", "--dry-run-id", "900", "--dry-run-dir", out,
+                    "--delete-list-sha256", bad,
+                    env={"GITHUB_EVENT_NAME": "workflow_dispatch",
+                         "GITHUB_REF": "refs/heads/main", "PRUNE_VERIFIED_RUN_ID": "900"})
+                self.assertEqual(code, 2, output)
+        code, output, _, _ = self.run_script(
+            "--delete", "--dry-run-id", "900", "--dry-run-dir", out,
+            env={"GITHUB_EVENT_NAME": "workflow_dispatch",
+                 "GITHUB_REF": "refs/heads/main", "PRUNE_VERIFIED_RUN_ID": "900"})
+        self.assertEqual(code, 2, output)
+        self.assertEqual(self.deletes(), [])
+
+    def rewrite_dry_run(self, out, keys):
+        """Replaces the list and makes report.json's count and hash agree."""
+        data = "".join(k + "\n" for k in keys).encode()
+        with open(os.path.join(out, "delete-list.txt"), "wb") as f:
+            f.write(data)
+        path = os.path.join(out, "report.json")
+        with open(path, encoding="ascii") as f:
+            report = json.load(f)
+        report["delete_list"].update(count=len(keys), sha256=hashlib.sha256(data).hexdigest())
+        with open(path, "w", encoding="ascii") as f:
+            json.dump(report, f)
+
+    def test_dry_run_list_outside_the_release_is_refused(self):
+        self.manifest(self.used)
+        self.deletable()
+        _, _, out = self.dry()
+        # As long as "sstate/wrynose/", so only the prefix check can tell.
+        key = "downloads/abcd/" + name("x")
+        self.put(key, b"x", 100)
+        self.rewrite_dry_run(out, [key])
+        code, output, report, _ = self.delete(out)
+        self.assertEqual((code, report["status"]), (1, "refused"), output)
+        self.assertEqual(self.deletes(), [])
+
+    def test_key_neither_deleted_nor_in_errors_stops_the_run(self):
+        self.manifest(self.used)
+        for i in range(1100):
+            self.obj(name("young%d" % i), days=1)
+        self.deletable(600)  # two batches
+        listed, _, out = self.dry()
+        self.faults["delete_silent"] = [listed[0]]
+        code, output, report, dout = self.delete(out)
+        self.assertEqual((code, report["status"]), (1, "refused"), output)
+        self.assertEqual(len(self.deletes()), 1)
+        self.assertEqual(report["counts"]["deleted"]["objects"], 999)
+        with open(os.path.join(dout, "attempted.txt"), encoding="ascii") as f:
+            self.assertIn(listed[0], f.read().split())
         with open(os.path.join(dout, "deleted.txt"), encoding="ascii") as f:
-            self.assertEqual(sorted(f.read().split()), self.keys(*stale))
+            self.assertNotIn(listed[0], f.read().split())
 
     def test_delete_stays_within_the_list_and_checks_again(self):
         self.manifest(self.used)
@@ -502,7 +633,7 @@ class PruneTest(unittest.TestCase):
                 self.assertEqual((code, result["status"]), (1, "refused"), output)
                 edit(file, lambda t: old)
         os.unlink(os.path.join(out, "delete-list.txt"))
-        code, output, _, _ = self.delete(out)
+        code, output, _, _ = self.delete(out, sha256=report["delete_list"]["sha256"])
         self.assertEqual(code, 1, output)
         self.assertEqual(self.deletes(), [])
         self.assertTrue(set(self.keys(*stale)) <= self.now_in_bucket())
@@ -551,6 +682,9 @@ class PruneTest(unittest.TestCase):
                             self.assertIn(key + ".siginfo", batch)
                 with open(os.path.join(dout, "deleted.txt"), encoding="ascii") as f:
                     deleted = f.read().split()
+                with open(os.path.join(dout, "attempted.txt"), encoding="ascii") as f:
+                    # Every batch sent, the failed one too.
+                    self.assertEqual(f.read().split(), [k for batch in sent for k in batch])
                 self.assertEqual(report["counts"]["deleted"]["objects"], len(deleted))
                 self.assertEqual(set(deleted), set(pristine) - self.now_in_bucket())
                 if faults:

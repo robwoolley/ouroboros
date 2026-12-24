@@ -283,9 +283,12 @@ newest 3 complete manifests, plus all manifests of the last 30 days and every
 manifest made before T7.1, and deletes only other `sstate/<release>/` objects
 older than 14 days. An archive and its `.siginfo` are kept or deleted
 together. It deletes nothing for a release without a complete
-`ros-image-core` manifest from the last 30 days, if anything cannot be read, or
-if more than half of the release's objects would go. The scheduled run is a dry
-run; a delete names a dry run, stays within its list and needs Rob's OK. Its
+`ros-image-core` manifest from the last 30 days, if anything cannot be read, or if more than half of the
+release's objects would go. It also refuses if the recent image manifests name
+nothing that is in the cache, checked for native (`universal/`) and other
+objects separately when both are named. The scheduled run is a dry
+run; a delete names a dry run and the sha256 of the
+list Rob approved, stays within that list and needs Rob's OK. Its
 report goes to the job summary and an artifact.
 
 ## 4. Agent roster
