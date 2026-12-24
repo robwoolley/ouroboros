@@ -100,6 +100,8 @@ passed the gate (T6.6).
 2026-12-24 UTC, `main` at e85b8b6, sandbox. **T07 pass**
 ([run 51484588081](https://github.com/robwoolley/ouroboros/actions/runs/51484588081),
 `clang-native`, Yocto CDN off). One run and one FIS experiment, no reruns.
+GitHub shows the run as failed, as expected: the interrupted job fails with
+result 75, and T07 is judged by the retry.
 
 - A notice about 7 minutes into `do_compile`: bitbake had exited about 20 s
   after it, the hash database was saved at about 23 s and the job ended at
@@ -111,5 +113,10 @@ passed the gate (T6.6).
   showed $5.73 of $100 for the month (the figure lags).
 
 Not exercised: draining a non-empty outbox, the host's forced container stop, a
-task that ignores SIGTERM, a notice before the build starts, `seed-retry`, a
-lost runner, and a retry waiting on the build queue or the on-demand cap.
+task that ignores SIGTERM, the third interrupt, a notice during the image pull,
+cache copy, parsing, fetch pass or upload, a cancelled run, `seed-retry`, an
+interrupted writing seed, a lost runner, and a retry waiting on the build queue
+or the on-demand cap.
+
+The sandbox resources, including the FIS stack, are still in place; whether to
+destroy any of them now (spec 7.2) is not yet decided.
