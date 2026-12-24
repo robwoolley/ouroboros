@@ -12,9 +12,9 @@ The S3 sstate cache stays bounded without hurting the hit rate.
   restored. Today's manifest (T5.4) lists the local `SSTATE_DIR`, and a warm
   build does not fetch objects it has no need to restore. Pruning on such lists
   would delete objects that the next change needs. T7.1 makes the manifest the
-  full list from bitbake's task graph for the target (D38). Whether bitbake can
-  give that list is not yet shown; if it cannot, T7.1 comes back to Rob before
-  anything else is built on it.
+  full list from bitbake's task graph for the target (D38). A local
+  test on `glibc` showed that bitbake can give it (T7.1); the check on a runner
+  is still to do.
 - **Keep set, per release.** The newest 3 complete manifests per distro, branch
   and target, plus every manifest from the last 30 days, plus **every** old
   manifest (made before T7.1) until it expires, which protects the cold seed's
@@ -64,7 +64,7 @@ D38 to D43 in [decisions.md](../../decisions.md) were accepted on 2026-12-23.
 
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
-| T7.1 Complete manifests | cache-ops | todo | [T7.1](T7.1-complete-manifests.md) |
+| T7.1 Complete manifests | cache-ops | in progress | [T7.1](T7.1-complete-manifests.md) |
 | T7.2 Pruner | cache-ops | todo | [T7.2](T7.2-pruner.md) |
 | T7.3 Prune role and workflow | infra (IAM), cache-ops, workflows (`check-workflows.sh`) | todo | [T7.3](T7.3-prune-workflow.md) |
 | T7.4 Dry run and first real prune | orchestrator | todo | [T7.4](T7.4-first-prune.md) |
@@ -76,4 +76,5 @@ time; T7.6 last.
 
 ## Implementation
 
-Not started. The manifest script was brought forward to M5 (T5.4).
+The manifest script was brought forward to M5 (T5.4). T7.1's feasibility study
+is done; no code has changed yet.
