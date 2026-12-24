@@ -278,7 +278,7 @@ Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
 | Resource prefix | `ouroboros-` in the `prod` workspace, `ouroboros-sandbox-` in `sandbox` |
 | Tags | `project=ouroboros`, `owner=<agent or stack>`, `env=<workspace>` on every resource |
 
-The pruner (M7, D38 to D43) keeps, per release, distro, branch and target, the
+The pruner (M7, D38 to D43, D45) keeps, per release, distro, branch and target, the
 newest 3 complete manifests, plus all manifests of the last 30 days and every
 manifest made before T7.1, and deletes only other `sstate/<release>/` objects
 older than 14 days. An archive and its `.siginfo` are kept or deleted
