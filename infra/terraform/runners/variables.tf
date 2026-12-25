@@ -151,7 +151,7 @@ variable "scale_up_reserved_concurrency" {
 variable "queue_max_receive_count" {
   description = "Times a queued job message is received before it goes to the dead-letter queue."
   type        = number
-  default     = 3
+  default     = 5
 
   validation {
     condition     = var.queue_max_receive_count >= 1 && var.queue_max_receive_count <= 5

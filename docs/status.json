@@ -77,12 +77,13 @@
      ]},
     {"id": "M8", "title": "Expand", "status": "in_progress", "tasks": [
        {"id": "T8.1", "title": "Desktop profile", "status": "done"},
-       {"id": "T8.2", "title": "Build desktop-full on the runners", "status": "todo"},
+       {"id": "T8.2", "title": "Build desktop-full on the runners", "status": "in_progress"},
        {"id": "T8.3", "title": "Prune the desktop cache", "status": "todo"},
        {"id": "T8.4", "title": "Build superflore sync PRs", "status": "todo"},
        {"id": "T8.5", "title": "Size the ROS world build", "status": "todo"},
        {"id": "T8.6", "title": "Upstream contributions", "status": "todo"},
-       {"id": "T8.7", "title": "Verify M8", "status": "todo"}
+       {"id": "T8.7", "title": "Verify M8", "status": "todo"},
+       {"id": "T8.8", "title": "A wider Spot pool", "status": "in_progress"}
      ]}
   ],
   "tests": {
