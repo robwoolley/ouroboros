@@ -55,7 +55,8 @@ jobs:
   seed:
     if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main' && inputs.pool == 'ondemand'
     runs-on: ouroboros-ondemand
-    # One queue per Yocto release, shared with build.yml (D28). The job that
+    # One queue per cache name (D54). The seed builds the default profile, so
+    # this is its queue, shared with build.yml's default builds. The job that
     # the input does not select has a group of its own, so that being skipped
     # cannot displace a pending run.
     concurrency:
