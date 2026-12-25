@@ -288,6 +288,9 @@ def ros_distro(release):
 
 
 def manifest_key(release):
+    # The kas file names the plain release; the key starts with the cache name,
+    # which also tells the desktop profile's cache apart (D50).
+    cache = cs.cache_name()
     distro = ros_distro(release)
     target = cs.env("TARGET")
     if len(target) > 200 or not TARGET_RE.fullmatch(target):
@@ -302,7 +305,7 @@ def manifest_key(release):
     attempt = cs.env("GITHUB_RUN_ATTEMPT")
     if not re.fullmatch(r"[0-9]{1,6}", attempt):
         raise cs.Fatal("GITHUB_RUN_ATTEMPT is not a number", 2)
-    return "manifests/%s/%s/%s/%s/%s-%s.txt.zst" % (release, distro, branch, target, run, attempt)
+    return "manifests/%s/%s/%s/%s/%s-%s.txt.zst" % (cache, distro, branch, target, run, attempt)
 
 
 def main(argv):

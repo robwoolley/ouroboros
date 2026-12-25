@@ -17,6 +17,8 @@
 #   AWS commands   CI_BUCKET, CI_REGION, YOCTO_RELEASE, AWS_ROLE_READ or
 #                  AWS_ROLE_WRITE (write when CACHE_WRITE=1),
 #                  ACTIONS_ID_TOKEN_REQUEST_URL and _TOKEN (id-token: write)
+#   cache name     sstate/ and hashserv/ are under YOCTO_RELEASE, or under
+#                  <release>-desktop with CI_PROFILE=desktop (unset: default)
 #   pull           CI_MIRROR_DIR; optional CACHE_PULL_SSTATE=0 (downloads only)
 #   push, drain    CI_OUTBOX_DIR, CACHE_WRITE=1
 #   hashserv-*     CI_HASHSERV_DB (save also needs CACHE_WRITE=1)
@@ -48,6 +50,7 @@ esac
 if [[ "$1" != collect-logs ]]; then
     [[ "${YOCTO_RELEASE:-}" =~ ^[a-z]+(-[a-z]+)*$ ]] ||
         die "YOCTO_RELEASE must be lower-case letters and hyphens"
+    [[ "${CI_PROFILE:-default}" =~ ^(default|desktop)$ ]] || die "CI_PROFILE must be default or desktop"
 fi
 command -v python3 >/dev/null || die "python3 not found"
 

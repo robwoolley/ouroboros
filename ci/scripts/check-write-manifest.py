@@ -22,6 +22,7 @@ SCRIPT = os.path.join(SCRIPTS, "write-manifest.sh")
 BUCKET = "stub-bucket-name"
 ROLE = "arn:stub:role/write-role"
 KEY = "manifests/wrynose/lyrical/main/zlib-native/12345-2.txt.zst"
+DESKTOP_KEY = "manifests/wrynose-desktop/lyrical/main/zlib-native/12345-2.txt.zst"
 
 STUB_AWS = r'''#!/usr/bin/env python3
 import datetime, json, os, shutil, sys
@@ -192,6 +193,32 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(self.manifest(), sorted([new, old]))
         self.assertIn("2 names; SSTATE_DIR has 2 of the archives, 0 left out", output)
         self.assertEqual(os.listdir(os.path.join(self.tmp, "runner", "cache-sync")), [])
+
+    def uploaded(self):
+        top = os.path.join(self.tmp, "stub", "s3", BUCKET)
+        return sorted(os.path.relpath(os.path.join(d, f), top)
+                      for d, _, files in os.walk(top) for f in files)
+
+    def test_the_profile_picks_the_cache_name(self):
+        self.put("sstate:a.tar.zst")
+        for profile, key in ((None, KEY), ("default", KEY), ("desktop", DESKTOP_KEY)):
+            with self.subTest(profile=profile):
+                shutil.rmtree(os.path.join(self.tmp, "stub", "s3"), ignore_errors=True)
+                # ROS_DISTRO is checked against the kas file of the plain release.
+                code, output = self.run_script(CI_PROFILE=profile)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(self.uploaded(), [key])
+                self.assertEqual(self.manifest(key), ["sstate:a.tar.zst"])
+
+    def test_no_variable_names_the_cache(self):
+        self.put("sstate:a.tar.zst")
+        for changes in ({"CI_PROFILE": "world"}, {"CI_PROFILE": "../x"},
+                        {"CI_PROFILE": "desktop", "ROS_DISTRO": "jazzy"},
+                        {"YOCTO_RELEASE": "wrynose-desktop"}):
+            with self.subTest(changes):
+                code, output = self.run_script(**changes)
+                self.assertEqual(code, 2, output)
+        self.assert_nothing_uploaded()
 
     def test_objects_are_not_opened_and_links_not_followed(self):
         os.chmod(self.put("aa/sstate:unreadable.tar.zst"), 0)

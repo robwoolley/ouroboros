@@ -1,0 +1,36 @@
+# The "desktop" profile (M8, T8.1; D47 to D50): what desktop-full needs on top
+# of the default build. Add after the main config on the kas command line:
+#
+#   kas build ci/kas/lyrical-wrynose-qemux86-64.yml:ci/kas/desktop.yml
+#
+# kas loads desktop.lock.yml, beside this file, by itself. It moves meta-zenoh
+# to its "wrynose" branch.
+#
+# These settings change task signatures, so the default profile must not use
+# this file, and a desktop build has its own cache (D50).
+#
+# The visualization settings are copied from kas/visualization.yml on the
+# meta-ros "build" branch, not included: that file accepts every "commercial"
+# licence flag, and this profile accepts commercial_ffmpeg only (D48). Copied
+# at build-branch commit de9f39432244a095740a4dff2214122ed74085aa. Compare the
+# two when that commit is bumped.
+
+header:
+  version: 14
+
+# The commit is pinned in desktop.lock.yml, which also names the branch. It is
+# repeated here because "kas dump" reports the branch from "repos", not from a
+# lock file's overrides.
+repos:
+  zenoh:
+    branch: "wrynose"
+
+local_conf_header:
+  ci-desktop: |
+    DISTRO_FEATURES:append = " x11 opengl vulkan polkit"
+    PACKAGECONFIG:append:pn-python3 = "  tk"
+    LICENSE_FLAGS_ACCEPTED += "commercial_ffmpeg"
+
+    # meta-ros's generated list puts desktop-full's zenoh dependencies in this
+    # group whatever layers are present. This lifts every entry of the group.
+    ROS_WORLD_SKIP_GROUPS:remove = "unavailable"

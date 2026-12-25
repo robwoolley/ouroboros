@@ -1,6 +1,6 @@
 # M8: Expand
 
-Status: todo · Gate (D51): `desktop-full` builds and rebuilds warm; `ros-image-core` still meets T05; a sync PR is built read-only
+Status: in progress · Gate (D51): `desktop-full` builds and rebuilds warm; `ros-image-core` still meets T05; a sync PR is built read-only
 
 ## Objective
 
@@ -43,7 +43,7 @@ D46 to D54 were accepted on 2026-12-24.
 
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
-| T8.1 Desktop profile | container-build, workflows, cache-ops (manifest key) | todo | [T8.1](T8.1-desktop-full.md) |
+| T8.1 Desktop profile | container-build, workflows, cache-ops (manifest key) | in progress | [T8.1](T8.1-desktop-full.md) |
 | T8.2 Build desktop-full on the runners | orchestrator | todo | [T8.2](T8.2-desktop-runs.md) |
 | T8.3 Prune the desktop cache | cache-ops, workflows | todo | [T8.3](T8.3-prune-desktop.md) |
 | T8.4 Build superflore sync PRs | workflows, container-build | todo | [T8.4](T8.4-sync-pr-builds.md) |

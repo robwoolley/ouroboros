@@ -42,6 +42,8 @@ SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
 NAME_RE = re.compile(r"[A-Za-z0-9._+:,=@%~-]+")
 RELEASE_RE = re.compile(r"[a-z]+(-[a-z]+)*")
+# CI_PROFILE (spec 3.3, D47).
+PROFILES = ("default", "desktop")
 SKIP_SUFFIXES = (".lock", ".tmp", ".part")
 SIGINFO = ".siginfo"
 
@@ -327,6 +329,23 @@ def release():
     return value
 
 
+def profile():
+    value = os.environ.get("CI_PROFILE") or "default"
+    if value not in PROFILES:
+        raise Fatal("CI_PROFILE must be default or desktop", 2)
+    return value
+
+
+def cache_name():
+    """The <release> of the sstate/, hashserv/ and manifests/ keys (spec 3.4).
+
+    Only from YOCTO_RELEASE and CI_PROFILE (D50): nothing sets it directly.
+    write-manifest.py calls this too.
+    """
+    name = release()
+    return name if profile() == "default" else "%s-%s" % (name, profile())
+
+
 def bucket():
     value = env("CI_BUCKET")
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", value):
@@ -600,9 +619,9 @@ class Uploader:
     def __init__(self, aws):
         self.aws = aws
         self.bucket = bucket()
-        rel = release()
+        cache = cache_name()
         base = under_workdir(env("CI_OUTBOX_DIR"), "CI_OUTBOX_DIR")
-        self.roots = [(base + ["sstate"], "sstate/%s/" % rel),
+        self.roots = [(base + ["sstate"], "sstate/%s/" % cache),
                       (base + ["downloads"], "downloads/")]
         self.staging = os.path.join(state_dir(), "staging-%d" % os.getpid())
         shutil.rmtree(self.staging, ignore_errors=True)
@@ -845,7 +864,7 @@ def cmd_push_start():
     require_cache_write()
     state = state_dir()
     # Fail in this step, not in the background, on a bad configuration.
-    release()
+    cache_name()
     bucket()
     base = under_workdir(env("CI_OUTBOX_DIR"), "CI_OUTBOX_DIR")
     for sub in ("sstate", "downloads"):
@@ -1001,11 +1020,11 @@ def cmd_pull():
     want_sstate = os.environ.get("CACHE_PULL_SSTATE") or "1"
     if want_sstate not in ("0", "1"):
         raise Fatal("CACHE_PULL_SSTATE must be 0 or 1", 2)
-    rel = release()
+    cache = cache_name()
     name = bucket()
     base = under_workdir(env("CI_MIRROR_DIR"), "CI_MIRROR_DIR")
     targets = []
-    for sub, prefix in (("sstate", "sstate/%s/" % rel), ("downloads", "downloads/")):
+    for sub, prefix in (("sstate", "sstate/%s/" % cache), ("downloads", "downloads/")):
         try:
             fd = open_dir(base + [sub], create=True)
         except Rejected as e:
@@ -1120,7 +1139,7 @@ def scratch(name):
 
 
 def cmd_restore():
-    rel = release()
+    cache = cache_name()
     name = bucket()
     parts, base = db_location()
     if not shutil.which("zstd"):
@@ -1137,7 +1156,7 @@ def cmd_restore():
             packed = os.path.join(work, "db.zst")
             try:
                 aws.run(["s3api", "get-object", "--bucket", name,
-                         "--key", "hashserv/%s/db.sqlite.zst" % rel, packed])
+                         "--key", "hashserv/%s/db.sqlite.zst" % cache, packed])
             except AwsError as e:
                 if "(NoSuchKey)" in e.raw:
                     write_state("restore", "absent")
@@ -1204,7 +1223,7 @@ def cmd_save(build_exit):
 
 
 def save_database(build_exit, spot):
-    rel = release()
+    cache = cache_name()
     name = bucket()
     parts, base = db_location()
     spot.seen()  # the time limit counts from the start
@@ -1271,7 +1290,7 @@ def save_database(build_exit, spot):
         aws = Aws()
         aws.cancelled = spot.passed
         aws.run(["s3", "cp", packed,
-                 "s3://%s/hashserv/%s/db.sqlite.zst" % (name, rel), "--only-show-errors"])
+                 "s3://%s/hashserv/%s/db.sqlite.zst" % (name, cache), "--only-show-errors"])
         say("saved the hash database (%d bytes compressed)" % os.path.getsize(packed))
         return 0
     except Rejected as e:
@@ -1416,6 +1435,10 @@ def cmd_report(logs):
             return 0
         logs = outside_workdir(logs, "the log directory")
         rel = release()
+        # No metrics from desktop, so they cannot mix with the image's (D50).
+        metrics = profile() == "default"
+        if not metrics:
+            say("no metrics: desktop profile")
         name = bucket()
         until = time.time() + env_int("CACHE_REPORT_TIMEOUT", REPORT_TIMEOUT, 1, 600)
         with bounded(spot, "sending metrics and logs"):
@@ -1425,6 +1448,8 @@ def cmd_report(logs):
                 # Apart, so that a failure of one does not stop the other.
                 for what, send in (("metrics", lambda: send_metrics(aws, rel, logs)),
                                    ("logs", lambda: upload_logs(aws, name, logs))):
+                    if what == "metrics" and not metrics:
+                        continue
                     try:
                         send()
                     except CutOff:

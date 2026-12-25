@@ -83,6 +83,7 @@ case "$1" in
             echo "Using branch without commit for repository \"$STUB_DUMP_WARN\" is unsafe." >&2
         [ -z "${STUB_DUMP_LEGACY:-}" ] ||
             echo "Using deprecated refspec for repository \"$STUB_DUMP_LEGACY\". You should migrate." >&2
+        [ -z "${STUB_DUMP:-}" ] || cat "$STUB_DUMP"
         exit "${STUB_DUMP_RC:-0}" ;;
 esac
 STUB
@@ -329,6 +330,57 @@ locked_names() {
 }
 check "the lock holds exactly the eight repositories" locked_names
 
+# ---- the profile (M8, T8.1; D47, D49) -------------------------------------------
+kas=ouroboros/ci/kas
+plain="$kas/lyrical-wrynose-qemux86-64.yml:$kas/mirrors.yml:$kas/mirror-cdn.yml"
+# line <text>: kas was run with exactly these words.
+line() { grep -q -x -F -e "$1" "$tmp/kas.log"; }
+for profile in '' CI_PROFILE= CI_PROFILE=default; do
+    check "a default build ($profile) passes" run 0 ${profile:+"$profile"}
+    check "with the usual files only ($profile)" line "checkout $plain"
+    check "in kas dump too ($profile)" line "dump --resolve-refs $plain"
+    check "and in kas shell ($profile)" logged "^shell $plain -c "
+    check "no desktop file ($profile)" not_logged 'desktop'
+done
+check "a default writing build passes" run 0 CACHE_WRITE=1
+check "with the usual files" line "checkout $plain:$kas/cache-write.yml:$kas/manifest.yml"
+
+real_lock="$repo/ci/kas/desktop.lock.yml"
+zenoh=e6df2c6e7689125a25f7cfd425c6b7fb7c729154
+check "the desktop files are there" test -s "$repo/ci/kas/desktop.yml" -a -s "$real_lock"
+check "the desktop lock pins the reviewed meta-zenoh" grep -q -x -F "      commit: $zenoh" "$real_lock"
+main_zenoh="$(awk '/^    zenoh:$/ { getline; print $2 }' "$lock")"
+check "which is not what the main lock pins" test "${#main_zenoh}" = 40 -a "$main_zenoh" != "$zenoh"
+# resolved <commit>: what kas dump says zenoh resolved to.
+resolved() { printf 'repos:\n  zenoh:\n    branch: wrynose\n    commit: %s\n' "$1" > "$tmp/dump.yml"; }
+desktop=(CI_PROFILE=desktop STUB_DUMP="$tmp/dump.yml")
+resolved "$zenoh"
+check "a desktop build passes" run 0 "${desktop[@]}"
+check "with desktop.yml last" line "checkout $plain:$kas/desktop.yml"
+check "in kas shell too" logged "^shell $plain:$kas/desktop.yml -c "
+check "a desktop writing build passes" run 0 "${desktop[@]}" CACHE_WRITE=1
+check "with the write fragments too" line "checkout $plain:$kas/cache-write.yml:$kas/manifest.yml:$kas/desktop.yml"
+resolved "$main_zenoh"
+check "the main lock winning fails the build" run 2 "${desktop[@]}"
+check "no bitbake then" not_logged 'bb-limit'
+check "it says why" grep -q "did not take effect" "$tmp/out"
+: > "$tmp/dump.yml"
+check "so does a dump without the repository" run 2 "${desktop[@]}"
+resolved "$zenoh"
+fixture="$work/ouroboros/ci/kas/desktop.lock.yml"
+printf 'header:\n  version: 14\noverrides:\n  repos:\n    other:\n      commit: %s\n' "$zenoh" > "$fixture"
+check "a desktop lock without zenoh fails" run 2 "${desktop[@]}"
+printf 'header:\n  version: 14\noverrides:\n  repos:\n    zenoh:\n      branch: wrynose\n' > "$fixture"
+check "and one without a commit" run 2 "${desktop[@]}"
+rm -f -- "${fixture:?}"
+check "and a missing one" run 2 "${desktop[@]}"
+check "before kas runs" no_kas
+cp "$real_lock" "$fixture"
+for bad in CI_PROFILE=Desktop 'CI_PROFILE=desktop ' CI_PROFILE=wrynose-desktop 'CI_PROFILE=default:x.yml'; do
+    check "rejects $bad" run 2 "$bad"
+    check "no kas run for $bad" no_kas
+done
+
 # ---- build accounting (T5.3) ----------------------------------------------------
 layer="$repo/ci/layers/meta-ros-ci/scripts/sstate-accounting.py"
 tsv="$work/build/ci-logs/sstate-accounting.tsv"
@@ -560,7 +612,7 @@ check "a failed kas dump is 2" dry_fails 2 STUB_DUMP_RC=1
 # ---- crops-run.sh pass-through -----------------------------------------------
 pass=(CACHE_WRITE USE_CDN CI_MIRROR_DIR CI_OUTBOX_DIR AWS_REGION AWS_DEFAULT_REGION TARGET
     KAS_WORK_DIR KAS_MACHINE FETCH_ALL BUILD_DEADLINE BUILD_STOP_GRACE MIRROR_ONLY SPOT_GRACE
-    MANIFEST_CHECK)
+    MANIFEST_CHECK CI_PROFILE)
 deny=(SPOT_STOP_AFTER SPOT_FORCE_AFTER SPOT_FLAG AWS_ROLE_READ AWS_ROLE_WRITE AWS_ROLE_ARN AWS_PROFILE AWS_SESSION_TOKEN AWS_ACCESS_KEY_ID
     AWS_SECRET_ACCESS_KEY AWS_WEB_IDENTITY_TOKEN_FILE CI_BUCKET CI_REGION CI_HASHSERV_DB
     ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN GITHUB_TOKEN)
@@ -614,8 +666,10 @@ for name in build cache-seed; do
     check "$name: no workflow-level concurrency" test -z "$(grep '^concurrency:' "$yml")"
     check "$name: no static credentials action" test -z "$(grep 'configure-aws-credentials' "$yml")"
 done
-check "build.yml: only main joins cache-wrynose" grep -q -F \
-    "group: \${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || format('cache-skipped-{0}', github.run_id) }}" \
+# One queue per cache name (D54).
+build_queue="(inputs.profile == 'desktop' && 'cache-wrynose-desktop' || 'cache-wrynose')"
+check "build.yml: only main joins its cache name's queue" grep -q -F \
+    "group: \${{ github.ref == 'refs/heads/main' && $build_queue || format('cache-skipped-{0}', github.run_id) }}" \
     "$repo/.github/workflows/build.yml"
 for pool in ondemand spot; do
     check "cache-seed.yml: only the chosen job ($pool) joins cache-wrynose" grep -q -F \
@@ -632,6 +686,7 @@ build_yml="$repo/.github/workflows/build.yml"
 # shellcheck disable=SC2016  # literal workflow expressions
 for line in "MIRROR_ONLY: \${{ inputs.mirror_only && '1' || '0' }}" \
     "MANIFEST_CHECK: \${{ inputs.manifest_check }}" \
+    "CI_PROFILE: \${{ inputs.profile }}" \
     "CACHE_WRITE: \${{ inputs.cache_write && !inputs.mirror_only && inputs.manifest_check == 'none' && '1' || '0' }}" \
     "USE_CDN: \${{ inputs.use_cdn && !inputs.mirror_only && inputs.manifest_check != 'source' && '1' || '0' }}"; do
     check "build.yml sets $line" grep -q -x -F "      $line" "$build_yml"
@@ -642,6 +697,10 @@ check "no configure-aws-credentials in the action" no_static_credentials
 check "build.yml: manifest_check is a choice, off by default" test "$(awk '
     /^      manifest_check:$/ { f = 1; next } f && /^      [a-z_]+:$/ { exit } f && !/description:/' "$build_yml" |
     tr -d ' \n')" = 'type:choiceoptions:-"none"-"warm"-"source"default:"none"'
+check "build.yml: profile is a choice, default by default" test "$(awk '
+    /^      profile:$/ { f = 1; next } f && /^      [a-z_]+:$/ { exit } f && !/description:/' "$build_yml" |
+    tr -d ' \n')" = 'type:choiceoptions:-"default"-"desktop"default:"default"'
+check "only build.yml sets a profile" test -z "$(grep 'CI_PROFILE\|profile:' "$repo/.github/workflows/cache-seed.yml")"
 check "only build.yml has the manifest check" test -z "$(grep 'MANIFEST_CHECK' "$repo/.github/workflows/cache-seed.yml")"
 # shellcheck disable=SC2016  # literal workflow expression
 check "a from-source check copies no sstate in" grep -q -x -F \
@@ -667,15 +726,15 @@ check "build.yml has these jobs only" test "$(job_ids build)" = "build retry"
 check "cache-seed.yml has these jobs only" test "$(job_ids cache-seed)" = "seed seed-spot seed-retry"
 guards="github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main'"
 check "build.yml: the first job runs from main only" has build build "    if: $guards"
-# retry_job <workflow> <retry job> <first job> <timeout>
+# retry_job <workflow> <retry job> <first job> <timeout> <queue expression>
 retry_job() {
-    local wf="$1" id="$2" first="$3" limit="$4" line
+    local wf="$1" id="$2" first="$3" limit="$4" queue="$5" line
     local result="needs.$first.outputs.result == '75'"
     check "$wf: $first runs on Spot" has "$wf" "$first" '    runs-on: ouroboros-spot'
     for line in "    needs: $first" \
         "    if: always() && !cancelled() && $guards && $result" \
         '    runs-on: ouroboros-ondemand' \
-        "      group: \${{ $result && 'cache-wrynose' || format('cache-skipped-{0}-retry', github.run_id) }}" \
+        "      group: \${{ $result && $queue || format('cache-skipped-{0}-retry', github.run_id) }}" \
         '      cancel-in-progress: false' \
         "    timeout-minutes: $limit" \
         '    permissions: *permissions' '    outputs: *outputs' '    env: *env' '    steps: *steps'; do
@@ -690,8 +749,8 @@ retry_job() {
     # third attempt.
     check "$wf: nothing waits for the retry" test "$(grep -c -E '^ +needs:' "$repo/.github/workflows/$wf.yml")" = 1
 }
-retry_job build retry build 240
-retry_job cache-seed seed-retry seed-spot 480
+retry_job build retry build 240 "$build_queue"
+retry_job cache-seed seed-retry seed-spot 480 "'cache-wrynose'"
 check "build.yml: the retry has the same shell" has build retry '    defaults: *defaults'
 # Least privilege: the workflow reads the contents, and the jobs add the token.
 for name in build cache-seed; do
@@ -740,6 +799,12 @@ for bad in KAS_DISTRO=x KAS_TARGET=x KAS_MACHINE=other META_ROS_URL=x META_ROS_R
     check "the host check rejects $bad" hostcheck 2 "$bad"
 done
 check "a reading run may set other KAS_ names" hostcheck 0 CACHE_WRITE=0 KAS_DISTRO=x
+for good in CI_PROFILE= CI_PROFILE=default CI_PROFILE=desktop; do
+    check "the host check passes $good" hostcheck 0 "$good"
+done
+for bad in CI_PROFILE=other CI_PROFILE=wrynose-desktop 'CI_PROFILE=desktop x'; do
+    check "the host check rejects $bad" hostcheck 2 "$bad"
+done
 check "the host check passes a warm manifest check" hostcheck 0 MANIFEST_CHECK=warm CACHE_WRITE=0
 check "and a from-source one" hostcheck 0 MANIFEST_CHECK=source CACHE_WRITE=0 USE_CDN=0
 for bad in MANIFEST_CHECK=yes CACHE_WRITE=1 USE_CDN=1 MIRROR_ONLY=1; do
@@ -1101,6 +1166,9 @@ check "by its sha256" grep -q -x -F "hash database sha256: ${sum%% *}" "$rt/rest
 check "the summary shows it" summary RUNNER_TEMP="$rt" MANIFEST_CHECK=warm
 check "with the line" grep -q -x -F "    hash database sha256: ${sum%% *}" "$tmp/summary.md"
 check "and the mode" grep -q '^- Manifest check (T7.1): warm build' "$tmp/summary.md"
+check "and the default profile" grep -q -x -F -e '- Profile: default' "$tmp/summary.md"
+check "the summary of a desktop run" summary RUNNER_TEMP="$rt" CI_PROFILE=desktop
+check "names the profile" grep -q -x -F -e '- Profile: desktop' "$tmp/summary.md"
 check "a normal run does not hash it" action_step "Restore the hash database" 0 CI_HASHSERV_DB="$tmp/db"
 check "so no such line" test "$(grep -c 'sha256' "$rt/restore.log")" = 0
 rm -f -- "${rt:?}/restore.log"

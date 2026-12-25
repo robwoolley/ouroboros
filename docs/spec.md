@@ -178,6 +178,7 @@ ouroboros/
   ci/kas/cache-write.yml               adds mirror_updates, trusted only (M4)
   ci/kas/manifest.yml                  records every sstate name of a build (M7, D38)
   ci/kas/fetch-mirror-only.yml         fetch with only our download mirror, for T08 (M5)
+  ci/kas/desktop.yml desktop.lock.yml  added by the desktop profile (M8, D47 to D49)
   ci/layers/meta-ros-ci/               mirror_updates.bbclass, file:// only (M4);
                                        ci_accounting.bbclass, sstate-accounting.py (M5)
                                        ci_manifest.bbclass (M7)
@@ -226,6 +227,7 @@ ouroboros/
 | `CI_REGION` | repo variable (M2) | the M0 region | AWS region |
 | `AWS_ROLE_READ` / `AWS_ROLE_WRITE` | repo secrets (M2, D22) | from Terraform output | role ARNs (they embed the account ID); never written into git; secrets so logs mask them |
 | `AWS_ROLE_PRUNE` | repo secret (M7) | from Terraform output | role ARN for `sstate-prune.yml`, handled like the two above |
+| `CI_PROFILE` | `build.yml` input `profile` (M8) | `default` (also when unset), or `desktop` | which reviewed kas files are built (D47). The action and `build.sh` refuse any other value. It and `YOCTO_RELEASE` give the cache name (3.4); no variable sets the cache name itself |
 | `CACHE_WRITE` | workflow | `1` on pushes to main, the seed job, and a manual `build.yml` run on main that asks for it; `0` on every pull request | adds `cache-write.yml` and allows the host upload |
 | `USE_CDN` | workflow (M4) | `1`, or `0` for the gate test | adds `mirror-cdn.yml` |
 | `CI_MIRROR_DIR` | workflow (M4) | under `WORKDIR` | local copy of the S3 cache, read by bitbake |
@@ -263,6 +265,12 @@ repository.
 `<release>` is the Yocto release, such as `wrynose` (`YOCTO_RELEASE`). ROS
 distros on one release share its sstate and database; `downloads/` is shared by
 all (D28).
+
+From M8, `<release>` in the `sstate/`, `hashserv/` and `manifests/` keys above
+is the **cache name**: the release for the `default` profile, and
+`<release>-desktop` for `desktop` (D50), so `wrynose-desktop`. Each cache name
+has its own build queue (D54). `desktop` jobs send no build metrics. The pruner
+covers the release's own name only until T8.3.
 
 Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
 `ouroboros-cache-<suffix>`), so a sandbox prune can never touch prod.

@@ -13,6 +13,9 @@
 # and the archives in SSTATE_DIR into the log artifact.
 #   gh workflow run build.yml --ref main -f target=glibc -f manifest_check=warm
 #   gh workflow run build.yml --ref main -f target=glibc -f manifest_check=source
+# Desktop profile (M8, D47): ci/kas/desktop.yml is added, the sstate and hash
+# database are those of wrynose-desktop (D50), and no metrics are sent.
+#   gh workflow run build.yml --ref main -f profile=desktop -f target=desktop-full -f cache_write=true
 # The file name is fixed: the write role's trust policy names build.yml.
 #
 # The host steps are in .github/actions/cache-build, shared with
@@ -35,6 +38,13 @@ on:
       target:
         description: "bitbake target"
         default: "zlib-native"
+      profile:
+        description: "which reviewed kas files are built; desktop has a cache of its own"
+        type: choice
+        options:
+          - "default"
+          - "desktop"
+        default: "default"
       cache_write:
         description: "upload sstate, downloads and the hash database to S3"
         type: boolean
@@ -71,12 +81,13 @@ jobs:
     # Skipped, without starting an instance, anywhere but main.
     if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main'
     runs-on: ouroboros-spot
-    # One queue per Yocto release, shared with cache-seed.yml: the last job to
-    # save that release's hashserv database wins (D28). On the job, and with a
+    # One queue per cache name (D28, D54): the last job to save a cache name's
+    # hashserv database wins. cache-wrynose is shared with cache-seed.yml, and
+    # the desktop profile has cache-wrynose-desktop. On the job, and with a
     # group of its own for any other ref, so that a skipped dispatch cannot
     # displace a pending run on main.
     concurrency:
-      group: ${{ github.ref == 'refs/heads/main' && 'cache-wrynose' || format('cache-skipped-{0}', github.run_id) }}
+      group: ${{ github.ref == 'refs/heads/main' && (inputs.profile == 'desktop' && 'cache-wrynose-desktop' || 'cache-wrynose') || format('cache-skipped-{0}', github.run_id) }}
       cancel-in-progress: false
     timeout-minutes: 240
     permissions: &permissions
@@ -103,6 +114,7 @@ jobs:
       YOCTO_RELEASE: wrynose
       KAS_MACHINE: qemux86-64
       TARGET: ${{ inputs.target }}
+      CI_PROFILE: ${{ inputs.profile }}
       MIRROR_ONLY: ${{ inputs.mirror_only && '1' || '0' }}
       MANIFEST_CHECK: ${{ inputs.manifest_check }}
       CACHE_WRITE: ${{ inputs.cache_write && !inputs.mirror_only && inputs.manifest_check == 'none' && '1' || '0' }}
@@ -145,7 +157,7 @@ jobs:
     # The same queue as above, which build has left by now. A retry that will be
     # skipped has a group of its own, so that it cannot displace a pending run.
     concurrency:
-      group: ${{ needs.build.outputs.result == '75' && 'cache-wrynose' || format('cache-skipped-{0}-retry', github.run_id) }}
+      group: ${{ needs.build.outputs.result == '75' && (inputs.profile == 'desktop' && 'cache-wrynose-desktop' || 'cache-wrynose') || format('cache-skipped-{0}-retry', github.run_id) }}
       cancel-in-progress: false
     timeout-minutes: 240
     permissions: *permissions

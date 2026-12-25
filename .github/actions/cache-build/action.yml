@@ -13,6 +13,9 @@
 # MANIFEST_CHECK=warm or source (T7.1, build.yml only; unset means none) is a
 # run of the manifest check and needs CACHE_WRITE=0 and MIRROR_ONLY=0. source
 # also needs USE_CDN=0, and copies no sstate in.
+# CI_PROFILE (M8, build.yml only; unset means default) is default or desktop
+# (D47). With YOCTO_RELEASE it gives the cache name (spec 3.4), and desktop
+# sends no build metrics.
 #
 # Time limits: a composite step cannot set timeout-minutes, so the build is
 # limited inside its step. BUILD_LIMIT_SECONDS after the first step bitbake is
@@ -71,6 +74,7 @@ runs:
           die "target must be a bitbake target name, optionally with a :do_task suffix."
         [[ "$CACHE_WRITE" =~ ^[01]$ ]] || die "CACHE_WRITE must be 0 or 1."
         [[ "$USE_CDN" =~ ^[01]$ ]] || die "USE_CDN must be 0 or 1."
+        [[ "${CI_PROFILE:-default}" =~ ^(default|desktop)$ ]] || die "CI_PROFILE must be default or desktop."
         [[ "$FETCH_ALL" =~ ^[01]$ ]] || die "FETCH_ALL must be 0 or 1."
         [[ "${MIRROR_ONLY:-0}" =~ ^[01]$ ]] || die "MIRROR_ONLY must be 0 or 1."
         if [ "${MIRROR_ONLY:-0}" = 1 ]; then
@@ -390,8 +394,8 @@ runs:
         retention-days: 14
 
     - name: Send metrics and logs
-      # Writing jobs only (D42): three CloudWatch metrics, and the log
-      # artifact's files to logs/<run-id>/. It never changes the job's result,
+      # Writing jobs only (D42): three CloudWatch metrics (none for the
+      # desktop profile), and the log artifact's files to logs/<run-id>/. It never changes the job's result,
       # and is not run under spot-guard.sh, whose mark would make it 75.
       if: ${{ !cancelled() && env.CACHE_WRITE == '1' && steps.stage.outcome == 'success' }}
       shell: bash
@@ -488,6 +492,9 @@ runs:
           fi
           echo "- Result: $ACTION_STATUS (build exit code: ${BUILD_RC:-none}, ${BUILD_SECONDS:-0} s)"
           echo "- Job result: ${RESULT:-none}"
+          if [[ "${CI_PROFILE:-default}" =~ ^(default|desktop)$ ]]; then
+            echo "- Profile: ${CI_PROFILE:-default}"
+          fi
           if [ -e "$RUNNER_TEMP/spot-interrupted" ]; then
             noticed="$(grep -a -o -m 1 -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z' "$RUNNER_TEMP/spot-interrupted" || true)"
             echo "- Spot interruption recorded at ${noticed:-an unknown time}; no manifest is written"
