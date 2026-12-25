@@ -1,24 +1,61 @@
 # M8: Expand
 
-Status: todo · Gate: Rob's call
+Status: todo · Gate (D51): `desktop-full` builds and rebuilds warm; `ros-image-core` still meets T05; a sync PR is built read-only
 
 ## Objective
 
-Grow from one image on one machine to what meta-ros needs.
+Grow from one image to what meta-ros needs: the `desktop-full` packages, and a
+build of each superflore sync PR before it is merged. Still one release, one
+distro and one machine.
 
-## Method (candidates)
+## Method
 
-- A `desktop-full` image, then the ROS world build (`world.yml`).
-- The sync-PR trigger: build superflore sync branches.
-- Move workflows to ros/meta-ros, or call ouroboros from there.
-- Always-on hashserv (A5) if spend allows.
-- Upstream CROPS changes: arm64 images, an ubuntu-24.04 image.
+- **Desktop first.** A separate profile with its own cache, so that nothing
+  changes for `ros-image-core` (D47 to D50). The code (T8.1) and the paid runs
+  (T8.2) are separate tasks.
+- **Then sync PRs** (T8.4), polled from ouroboros by a workflow that cannot
+  write the cache (D52).
+- **World is sized, not built** (T8.5). Its cost is unknown until `desktop-full`
+  has real figures.
+- **Upstream** (T8.6): report what M8 works around, and test CROPS PRs that
+  already exist.
+
+Left out of M8 (D53):
+
+- **Moving the workflows to ros/meta-ros.** The runners and the AWS roles accept
+  only this repository, and a workflow called from meta-ros runs as meta-ros, so
+  it would need a new GitHub App installation and new trust policies. Polling
+  gives most of the benefit without that.
+- **An always-on hashserv** (A5). It is a fixed monthly cost to let builds of
+  one cache run side by side. Reconsider when builds regularly wait in the queue.
+- More releases, distros and machines.
+
+Cost: T8.1, T8.3 and T8.5 use no paid runner. T8.2 is a handful of Spot runs at
+a dollar or two each (estimate). T8.4 adds a recurring cost only if Rob turns its
+schedule on. Each paid run needs Rob's OK.
+
+## Decisions
+
+D46 to D53 were accepted on 2026-12-24.
 
 ## Tasks
 
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
-| T8.1 Build desktop-full | container-build, workflows | todo | [T8.1](T8.1-desktop-full.md) |
+| T8.1 Desktop profile | container-build, workflows, cache-ops (manifest key) | todo | [T8.1](T8.1-desktop-full.md) |
+| T8.2 Build desktop-full on the runners | orchestrator | todo | [T8.2](T8.2-desktop-runs.md) |
+| T8.3 Prune the desktop cache | cache-ops, workflows | todo | [T8.3](T8.3-prune-desktop.md) |
+| T8.4 Build superflore sync PRs | workflows, container-build | todo | [T8.4](T8.4-sync-pr-builds.md) |
+| T8.5 Size the ROS world build | container-build | todo | [T8.5](T8.5-ros-world.md) |
+| T8.6 Upstream contributions | orchestrator, container-build | todo | [T8.6](T8.6-upstream.md) |
+| T8.7 Verify M8 | verifier | todo | [T8.7](T8.7-verify.md) |
+
+Order: T8.1, then T8.2. T8.4 after T8.1, since both change `build.sh` and the
+build action. T8.3 after T8.2 and the M7 gate. T8.5 after T8.2. T8.6 at any
+time. T8.7 last, and not before the M7 gate.
+
+T7.4 allows no merges between its two rebuilds (from about 2027-01-06): hold M8
+merges and desktop writes for that time.
 
 ## Implementation
 
