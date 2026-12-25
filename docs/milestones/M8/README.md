@@ -18,7 +18,7 @@ Grow from one image on one machine to what meta-ros needs.
 
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
-| T8.1 Build desktop-full | container-build, workflows | todo (needs D46 to D50) | [T8.1](T8.1-desktop-full.md) |
+| T8.1 Build desktop-full | container-build, workflows | todo | [T8.1](T8.1-desktop-full.md) |
 
 ## Implementation
 
