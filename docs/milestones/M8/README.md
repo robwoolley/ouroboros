@@ -31,12 +31,13 @@ Left out of M8 (D53):
 - More releases, distros and machines.
 
 Cost: T8.1, T8.3 and T8.5 use no paid runner. T8.2 is a handful of Spot runs at
-a dollar or two each (estimate). T8.4 adds a recurring cost only if Rob turns its
+a dollar or two each (estimate), plus up to about $5 for each on-demand retry
+after an interruption. T8.4 adds a recurring cost only if Rob turns its
 schedule on. Each paid run needs Rob's OK.
 
 ## Decisions
 
-D46 to D53 were accepted on 2026-12-24.
+D46 to D53 were accepted on 2026-12-24. D54 is proposed.
 
 ## Tasks
 
