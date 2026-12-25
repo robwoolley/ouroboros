@@ -122,7 +122,7 @@ consumes it.
   Docker Hub, `latest` has the same digest as `ubuntu-18.04`
   ([tags](https://hub.docker.com/r/crops/poky/tags)).
 - **x86-64 only:** every published `crops/poky` tag is linux/amd64. Runners
-  are x86 instance-store types (m6id, r6id). Graviton waits for an arm64
+  are x86 instance-store types (m6id, r6id and others, D55). Graviton waits for an arm64
   build of crops/yocto-dockerfiles; see section 8.
 - **Derived image:** `ci/container/Dockerfile`. M1 adds kas and zstd
   and refreshes the Ubuntu packages; awscli v2 arrives in M2. M4 takes
