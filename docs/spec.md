@@ -15,7 +15,7 @@ spend in Rob's personal AWS account stays under **$100 a month**.
 The CI and its infrastructure live in one public repository,
 [robwoolley/ouroboros](https://github.com/robwoolley/ouroboros). Workflows run
 there, and the self-hosted runners register there, while the project runs in
-the personal account. Moving the workflows to ros/meta-ros comes later (M8).
+the personal account. Moving the workflows to ros/meta-ros comes later (D53).
 
 The CI system comes first, full builds second. The first milestone that
 builds anything is M5; M1 only sets up the build environment and runs
@@ -48,7 +48,7 @@ and the specialists are Claude Code subagents (section 4).
 ### Out of scope (for now)
 
 - A distro × release × machine matrix
-- `desktop-full` and the ROS world build (M8, after `ros-image-core` works)
+- `desktop-full` (M8, after `ros-image-core` works) and the ROS world build (sized in M8, D53)
 - A public sstate mirror (CloudFront, signed sstate)
 - Fork-PR builds that write to the cache
 - Running the image on hardware or under QEMU tests
@@ -355,7 +355,7 @@ milestone run in parallel where they don't depend on each other.
 | M5 | First real cache test: `ros-image-core` cold seed and warm rebuild | T04, T05, T06, T08 |
 | M6 | Spot resilience under FIS | T07 |
 | M7 | Cache ops: manifests and pruner | T09; T10 after Rob approves the first real prune |
-| M8 | Expand: `desktop-full`, ROS world, upstream to ros/meta-ros, CROPS contributions | Rob's call |
+| M8 | Expand: `desktop-full`, superflore sync PRs, sizing ROS world, upstream contributions (D53) | `desktop-full` builds and rebuilds warm; `ros-image-core` still meets T05; a sync PR is built read-only (D51) |
 
 Monitoring (section 9) is built alongside: budget in M0, per-run summaries
 in M1, cost allocation tags in M2, the CloudWatch dashboard in M3; CloudWatch build metrics in M7 (D32).
