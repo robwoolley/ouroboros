@@ -49,7 +49,6 @@ locals {
         # 16 vCPU with instance-store NVMe (D25, D55).
         instance_types = [
           "m6id.4xlarge", "r6id.4xlarge", "c6id.4xlarge",
-          "c5d.4xlarge", "c5ad.4xlarge",
           "m5d.4xlarge", "m5ad.4xlarge",
           "r5d.4xlarge", "r5ad.4xlarge",
         ]
