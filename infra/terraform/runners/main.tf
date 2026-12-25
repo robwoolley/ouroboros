@@ -46,8 +46,14 @@ locals {
         runner_extra_labels           = [local.label_spot]
         instance_target_capacity_type = "spot"
         instance_allocation_strategy  = "price-capacity-optimized"
-        instance_types                = ["m6id.4xlarge", "r6id.4xlarge", "c6id.4xlarge"]
-        runners_maximum_count         = var.spot_max_runners
+        # 16 vCPU with instance-store NVMe (D25, D55).
+        instance_types = [
+          "m6id.4xlarge", "r6id.4xlarge", "c6id.4xlarge",
+          "c5d.4xlarge", "c5ad.4xlarge",
+          "m5d.4xlarge", "m5ad.4xlarge",
+          "r5d.4xlarge", "r5ad.4xlarge",
+        ]
+        runners_maximum_count = var.spot_max_runners
       })
       matcherConfig = {
         labelMatchers = [[local.label_spot]]

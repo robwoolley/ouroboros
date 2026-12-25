@@ -28,6 +28,11 @@ on-demand at about $0.81 an hour; 50 GB gp3 root volume; a public IPv4 address
 per running runner ($0.005 an hour); no NAT gateway; S3 reached through the free
 gateway endpoint; GHCR free; no cross-region transfer.
 
+Since D55 (2026-12-25) the Spot pool also takes `c5d`, `c5ad`, `m5d`, `m5ad`,
+`r5d` and `r5ad` `4xlarge`. The table below is not repriced: their seven-day
+average Spot prices ($0.26 to $0.41) are within or below the range above. See
+[T8.8](milestones/M8/T8.8-spot-capacity.md).
+
 | Item | Low | Expected | High |
 | --- | --- | --- | --- |
 | Build hours a month, with Spot-interruption retries | 64 | 146 | 354 |
@@ -95,7 +100,7 @@ happens (idle Lambda, idle queue, no instance running).
 | --- | --- | --- | --- |
 | `spot-scale-up-errors`, `ondemand-scale-up-errors` | `AWS/Lambda` `Errors`, scale-up function | 1 or more in 5 minutes | Any error means a queued job may get no instance |
 | `spot-queue-age`, `ondemand-queue-age` | `AWS/SQS` `ApproximateAgeOfOldestMessage`, build queue | above 300 s for 3 minutes (`queue_age_alarm_seconds`) | Messages are read within seconds (5 s delay); the visibility timeout is 30 s, so 300 s means many failed receives |
-| `spot-dead-letter-queue`, `ondemand-dead-letter-queue` | `AWS/SQS` `ApproximateNumberOfMessagesVisible`, DLQ | above 0 | A job request failed 3 receives |
+| `spot-dead-letter-queue`, `ondemand-dead-letter-queue` | `AWS/SQS` `ApproximateNumberOfMessagesVisible`, DLQ | above 0 | A job request failed 5 receives (D55) |
 | `spot-over-cap`, `ondemand-over-cap` | `AWS/Usage` `ResourceCount` (vCPU, class `Standard/Spot` or `Standard/OnDemand`; the on-demand class name is **unverified** until an on-demand runner has run) | above 32 vCPUs (2 instances) or 16 (1) in 15 minutes | Caps (D25) at 16 vCPUs each |
 | `spot-running-too-long`, `ondemand-running-too-long` | same, `Minimum` per hour | 12 consecutive hourly buckets with a running instance (about 11 hours) | The AMI watchdog ends instances at 9 hours (540 minutes); the extra margin keeps a seed build near its 480-minute timeout, or a watchdog stop, from tripping it |
 | `launches-per-day` | `AWS/Events` `TriggeredRules` of an EC2 "running" rule (**unverified**: that a rule with no target publishes it; see the T3.6 task file) | more than 40 instance starts in a day (`daily_launches_alarm`) | See below |

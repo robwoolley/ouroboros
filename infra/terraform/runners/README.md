@@ -14,7 +14,7 @@ API) plus the boundary policy. No instance exists until a job is queued.
 
 | Pool | Label | Instances | Cap | Capacity |
 | --- | --- | --- | --- | --- |
-| spot | `ouroboros-spot` | `m6id.4xlarge`, `r6id.4xlarge`, `c6id.4xlarge` | 2 | Spot, price-capacity-optimized |
+| spot | `ouroboros-spot` | `m6id`, `r6id`, `c6id`, `c5d`, `c5ad`, `m5d`, `m5ad`, `r5d`, `r5ad` (all `.4xlarge`, D55) | 2 | Spot, price-capacity-optimized |
 | ondemand | `ouroboros-ondemand` | `m6id.4xlarge` | 1 | on-demand |
 
 - **Ephemeral, JIT**: a runner takes one job and is gone. Default labels are off
@@ -54,7 +54,7 @@ API) plus the boundary policy. No instance exists until a job is queued.
   is not needed); the binary syncer and AMI housekeeper are not used.
 - **Cost bounds (D26)**: caps 2 and 1 (validated, raising needs Rob's OK and an edit),
   job queued check on, queue visibility timeout 30 s (the scale-up Lambda timeout),
-  dead-letter queues after 3 receives, queue retention 1 hour, reserved concurrency 1
+  dead-letter queues after 5 receives (D55; about 2.5 minutes), queue retention 1 hour, reserved concurrency 1
   on each scale-up Lambda, logs 14 days. The max instance lifetime is the AMI's
   watchdog (540 minutes, T3.2). Worst case is still far above the $100 budget (about
   $1,000 a month at the caps): the T3.6 alarm and sole write access are the bounds.
