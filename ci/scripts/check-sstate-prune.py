@@ -282,6 +282,39 @@ class PruneTest(unittest.TestCase):
         prefixes = [c[c.index("--prefix") + 1] for c in self.calls() if c[1] == "list-objects-v2"]
         self.assertEqual(prefixes, ["sstate/wrynose/", "manifests/wrynose/"])
 
+    def test_the_desktop_cache_is_out_of_reach(self):
+        # Its name starts with the release's (D50); only the "/" sets it apart.
+        self.manifest(self.used)
+        stale = self.deletable()
+        self.obj(name("young"), days=1)
+        for n in (name("desktop"), self.used[0]):
+            self.obj(n, days=400, release="wrynose-desktop")
+        # One that would refuse the run if it were read.
+        self.manifest([], release="wrynose-desktop", raw=b"not zstd")
+        desktop = {k for k in self.bucket if "/wrynose-desktop/" in k}
+        listed, report, out = self.dry()
+        self.assertEqual(listed, self.keys(*stale))
+        self.assertEqual(report["manifests"]["read"], 1)
+        code, output, report, _ = self.delete(out)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(report["counts"]["deleted"]["objects"], 2)
+        self.assertTrue(desktop <= self.now_in_bucket())
+        for call in self.calls():
+            self.assertNotIn("wrynose-desktop", " ".join(call))
+        with open(os.path.join(self.stub, "batches.jsonl"), encoding="utf-8") as f:
+            self.assertNotIn("wrynose-desktop", f.read())
+        # Nor does a list that names a desktop object get as far as a delete.
+        before = len(self.deletes())
+        self.rewrite_dry_run(out, self.keys(name("desktop"), release="wrynose-desktop"))
+        code, output, report, _ = self.delete(out)
+        self.assertEqual((code, report["status"]), (1, "refused"), output)
+        self.assertEqual(len(self.deletes()), before)
+
+    def test_a_desktop_image_manifest_does_not_count(self):
+        self.deletable()
+        self.manifest(self.used, release="wrynose-desktop")
+        self.assert_refused("no complete ros-image-core manifest")
+
     def test_lone_halves(self):
         self.manifest(self.used + [name("named-sig-only")])
         self.put("sstate/wrynose/%s.siginfo" % name("named-sig-only"), b"s", 90)

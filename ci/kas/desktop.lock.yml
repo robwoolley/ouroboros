@@ -1,0 +1,14 @@
+# meta-zenoh for the desktop profile (D49). kas loads this file whenever
+# desktop.yml is named, after lyrical-wrynose-qemux86-64.lock.yml, so these
+# values replace the branch and commit used by the default profile.
+#
+# Read the whole layer at every new commit before using it: it runs in builds
+# that write the cache. Do not regenerate this file with "kas lock".
+
+header:
+  version: 14
+overrides:
+  repos:
+    zenoh:
+      branch: "wrynose"
+      commit: e6df2c6e7689125a25f7cfd425c6b7fb7c729154

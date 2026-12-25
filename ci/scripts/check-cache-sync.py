@@ -509,6 +509,72 @@ class Upload(Base):
         self.assertEqual(self.calls(), [])
 
 
+class Profile(Base):
+    """The cache name (M8, T8.1; D47, D50)."""
+
+    DB = "hashserv/%s/db.sqlite.zst"
+
+    def test_cache_name(self):
+        helper = load_helper()
+        for profile, name in ((None, "wrynose"), ("", "wrynose"), ("default", "wrynose"),
+                              ("desktop", "wrynose-desktop")):
+            env = dict(self.env) if profile is None else dict(self.env, CI_PROFILE=profile)
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(helper.cache_name(), name, profile)
+                self.assertEqual(helper.release(), "wrynose")
+        for env in ({"CI_PROFILE": "Desktop"}, {"CI_PROFILE": "a/b"}, {"CI_PROFILE": "desktop "},
+                    {"YOCTO_RELEASE": "wrynose-desktop"},
+                    {"CI_PROFILE": "desktop", "YOCTO_RELEASE": "scarthgap"}):
+            with mock.patch.dict(os.environ, dict(self.env, **env), clear=True):
+                self.assertRaises(helper.Fatal, helper.cache_name)
+
+    def test_bad_profile(self):
+        for value in ("Desktop", "a/b", "wrynose-desktop", "desktop\n"):
+            for args in (["pull"], ["push-start"], ["hashserv-restore"], ["hashserv-save", "0"]):
+                self.run_sync(*args, rc=2, CI_PROFILE=value)
+        self.assertEqual(self.calls(), [])
+
+    def test_desktop_uploads_under_its_own_name(self):
+        self.env["CI_PROFILE"] = "desktop"
+
+        def fill():
+            self.write(self.out("sstate", "aa", "obj.tar.zst"), "archive")
+            self.write(self.out("downloads", "src.tar.xz"), "source")
+
+        self.push(fill)
+        self.assertEqual(sorted(self.s3()),
+                         ["downloads/src.tar.xz", "sstate/wrynose-desktop/aa/obj.tar.zst"])
+
+    def test_desktop_pulls_nothing_of_the_default(self):
+        self.put("sstate/wrynose/aa/image", b"x")
+        self.put("sstate/wrynose-desktop/aa/desk", b"y")
+        self.put("downloads/src", b"z")
+        self.run_sync("pull", CI_PROFILE="desktop", CACHE_WRITE="0")
+        mirror = self.env["CI_MIRROR_DIR"]
+        self.assertEqual(os.listdir(os.path.join(mirror, "sstate", "aa")), ["desk"])
+        self.assertEqual(os.listdir(os.path.join(mirror, "downloads")), ["src"])
+
+    def test_default_pulls_nothing_of_desktop(self):
+        self.put("sstate/wrynose-desktop/aa/desk", b"y")
+        self.run_sync("pull", CACHE_WRITE="0")
+        self.assertEqual(os.listdir(os.path.join(self.env["CI_MIRROR_DIR"], "sstate")), [])
+
+    def test_desktop_database(self):
+        self.env["CI_PROFILE"] = "desktop"
+        self.put(self.DB % "wrynose", b"the image database")
+        out = self.run_sync("hashserv-restore")
+        self.assertIn("no saved hash database", out)
+        self.assertFalse(os.path.exists(self.env["CI_HASHSERV_DB"]))
+        db = sqlite3.connect(self.env["CI_HASHSERV_DB"])
+        db.execute("CREATE TABLE t (x)")
+        db.commit()
+        db.close()
+        self.push(lambda: None)
+        self.run_sync("hashserv-save", "0")
+        self.assertEqual(sorted(self.s3()), [self.DB % "wrynose-desktop", self.DB % "wrynose"])
+        self.assertEqual(self.s3()[self.DB % "wrynose"], b"the image database")
+
+
 class Limits(Base):
     def alive(self, pid):
         try:
@@ -1241,6 +1307,15 @@ class Report(Base):
         self.report(TARGET="zlib-native", BUILD_RC="1")
         self.assertEqual(len(self.metrics()), 3)
         self.assertEqual(self.dimensions["Target"], "other")
+
+    def test_desktop_sends_logs_but_no_metrics(self):
+        out = self.report(CI_PROFILE="desktop")
+        self.assertIn("no metrics: desktop profile", out)
+        self.assertEqual(self.calls("cloudwatch"), [])
+        self.assertEqual(sorted(self.s3()), ["logs/123/2-retry/build__ci-logs__bitbake.log",
+                                             "logs/123/2-retry/build__ci-logs__local.conf"])
+        self.run_sync("report", self.logs, rc=2, CI_PROFILE="other")
+        self.assertEqual(self.calls("cloudwatch"), [])
 
     def test_no_build_uploads_logs_only(self):
         for rc in ("", "2", "137"):

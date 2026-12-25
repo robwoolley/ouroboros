@@ -7,6 +7,10 @@
 #   CACHE_WRITE    0 or 1 (required). 1 adds ci/kas/cache-write.yml.
 #   USE_CDN        0 or 1 (required). 1 adds ci/kas/mirror-cdn.yml.
 #   TARGET         bitbake target (default: zlib-native)
+#   CI_PROFILE     default (also when unset) or desktop (D47). desktop adds
+#                  ci/kas/desktop.yml, whose ci/kas/desktop.lock.yml kas picks
+#                  up by its name; the build fails unless the resolved
+#                  configuration has every commit of that lock file
 #   CI_MIRROR_DIR  local copy of the S3 cache, under WORKDIR (required)
 #   CI_OUTBOX_DIR  finished objects for the host upload, under WORKDIR
 #                  (required when CACHE_WRITE=1; sstate/ and downloads/ in it
@@ -73,12 +77,14 @@ BUILD_STOP_GRACE="${BUILD_STOP_GRACE:-900}"
 SPOT_GRACE="${SPOT_GRACE:-15}"
 MIRROR_ONLY="${MIRROR_ONLY:-0}"
 MANIFEST_CHECK="${MANIFEST_CHECK:-none}"
+CI_PROFILE="${CI_PROFILE:-default}"
 kas_dir=ouroboros/ci/kas
 
 fail() { echo "::error::build.sh: $2"; exit "$1"; }
 
 [[ "${CACHE_WRITE:-}" =~ ^[01]$ ]] || fail 2 "CACHE_WRITE must be 0 or 1"
 [[ "${USE_CDN:-}" =~ ^[01]$ ]] || fail 2 "USE_CDN must be 0 or 1"
+[[ "$CI_PROFILE" =~ ^(default|desktop)$ ]] || fail 2 "CI_PROFILE must be default or desktop"
 [[ "$FETCH_ALL" =~ ^[01]$ ]] || fail 2 "FETCH_ALL must be 0 or 1"
 [[ "$BUILD_DEADLINE" =~ ^([0-9]{1,12})?$ ]] || fail 2 "BUILD_DEADLINE must be seconds since the epoch"
 [[ "$BUILD_STOP_GRACE" =~ ^[0-9]{1,5}$ ]] || fail 2 "BUILD_STOP_GRACE must be a number of seconds"
@@ -148,6 +154,14 @@ config="$kas_dir/lyrical-wrynose-qemux86-64.yml:$kas_dir/mirrors.yml"
 [ "$MIRROR_ONLY" = 1 ] && config+=":$kas_dir/fetch-mirror-only.yml"
 [ "$manifest" = 1 ] && config+=":$kas_dir/manifest.yml"
 [ -f "$kas_dir/lyrical-wrynose-qemux86-64.yml" ] || fail 2 "run this from WORKDIR, which holds the ouroboros checkout"
+# Last, so that its lock file is merged after the main one and wins.
+if [ "$CI_PROFILE" = desktop ]; then
+    # kas says nothing about a lock file that is not there.
+    for file in desktop.yml desktop.lock.yml; do
+        [ -f "$kas_dir/$file" ] || fail 2 "$kas_dir/$file is missing"
+    done
+    config+=":$kas_dir/desktop.yml"
+fi
 
 mkdir -p "$KAS_WORK_DIR" "$DL_DIR" "$SSTATE_DIR" "$LOGDIR" || fail 2 "cannot create the build directories"
 accounting="$LOGDIR/sstate-accounting.tsv"
@@ -175,7 +189,7 @@ if [ "$MIRROR_ONLY" = 1 ]; then
     rm -rf -- "$fetch_only" || fail 2 "cannot remove $fetch_only"
 fi
 
-echo "target: $TARGET  cache write: $CACHE_WRITE  Yocto CDN: $USE_CDN  mirror only: $MIRROR_ONLY  manifest check: $MANIFEST_CHECK"
+echo "target: $TARGET  profile: $CI_PROFILE  cache write: $CACHE_WRITE  Yocto CDN: $USE_CDN  mirror only: $MIRROR_ONLY  manifest check: $MANIFEST_CHECK"
 echo "kas configuration: $config"
 
 echo "::group::kas checkout"
@@ -193,6 +207,37 @@ echo "::group::Resolved configuration (every layer's commit)"
 kas dump --resolve-refs "$config" > "$LOGDIR/kas-dump-resolved.yml" || fail 2 "kas dump failed"
 cat "$LOGDIR/kas-dump-resolved.yml"
 echo "::endgroup::"
+
+# The main lock file pins a repository that the desktop one pins elsewhere
+# (meta-zenoh, D49). Check which commit won, rather than rely on the order in
+# which kas merges lock files.
+desktop_lock_applied() {
+    python3 -I - "$kas_dir/desktop.lock.yml" "$LOGDIR/kas-dump-resolved.yml" <<'PY'
+import re
+import sys
+
+import yaml
+
+try:
+    with open(sys.argv[1]) as lock, open(sys.argv[2]) as dump:
+        locked = yaml.safe_load(lock)["overrides"]["repos"]
+        resolved = yaml.safe_load(dump)["repos"]
+    if "zenoh" not in locked:
+        sys.exit("the desktop lock file does not pin zenoh")
+    for name, entry in locked.items():
+        commit = entry["commit"]
+        if not re.fullmatch("[0-9a-f]{40}", commit):
+            sys.exit("the desktop lock file has no full commit for %r" % name)
+        found = resolved[name].get("commit")
+        if found != commit:
+            sys.exit("%r resolves to %r, not the locked %s" % (name, found, commit))
+except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError) as error:
+    sys.exit("cannot compare the lock file with the configuration (%s)" % type(error).__name__)
+PY
+}
+if [ "$CI_PROFILE" = desktop ]; then
+    desktop_lock_applied || fail 2 "ci/kas/desktop.lock.yml did not take effect"
+fi
 
 limit_flag="$LOGDIR/time-limit"
 spot_stop="$LOGDIR/spot-stop"

@@ -14,6 +14,8 @@
 #   CI_BUCKET, CI_REGION, AWS_ROLE_WRITE, ACTIONS_ID_TOKEN_REQUEST_URL and
 #   _TOKEN (id-token: write)        as for cache-sync.sh
 #   YOCTO_RELEASE, ROS_DISTRO       parts of the object key
+#   CI_PROFILE                      default (also when unset) or desktop; with
+#                                   YOCTO_RELEASE it gives the cache name (D50)
 #   TARGET                          the bitbake target, part of the object key
 #   GITHUB_REF (refs/heads/<branch>), GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT
 #                                   set by Actions
@@ -25,9 +27,10 @@
 # (build/ci-manifest/names-build.tsv, from ci_manifest.bbclass) and its log
 # (ci-logs/bitbake.log).
 #
-# Uploads manifests/<release>/<distro>/<branch>/<target>/<run-id>-<attempt>.txt.zst:
+# Uploads manifests/<cache>/<distro>/<branch>/<target>/<run-id>-<attempt>.txt.zst,
+# where <cache> is YOCTO_RELEASE, or <release>-desktop for CI_PROFILE=desktop:
 # the archive names of every phase of the list and of SSTATE_DIR, one per line,
-# relative to SSTATE_DIR (and so to sstate/<release>/), sorted. No .siginfo
+# relative to SSTATE_DIR (and so to sstate/<cache>/), sorted. No .siginfo
 # names. Nothing is uploaded if the list is missing or not complete, a local
 # archive is not in it, or the log says that the hash server could not be
 # reached, uninative was disabled or the list is incomplete. A complete list of
