@@ -14,7 +14,7 @@ API) plus the boundary policy. No instance exists until a job is queued.
 
 | Pool | Label | Instances | Cap | Capacity |
 | --- | --- | --- | --- | --- |
-| spot | `ouroboros-spot` | `m6id`, `r6id`, `c6id`, `c5d`, `c5ad`, `m5d`, `m5ad`, `r5d`, `r5ad` (all `.4xlarge`, D55) | 2 | Spot, price-capacity-optimized |
+| spot | `ouroboros-spot` | `m6id`, `r6id`, `c6id`, `m5d`, `m5ad`, `r5d`, `r5ad` (all `.4xlarge`, D55) | 2 | Spot, price-capacity-optimized |
 | ondemand | `ouroboros-ondemand` | `m6id.4xlarge` | 1 | on-demand |
 
 - **Ephemeral, JIT**: a runner takes one job and is gone. Default labels are off

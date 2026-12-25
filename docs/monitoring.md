@@ -28,9 +28,9 @@ on-demand at about $0.81 an hour; 50 GB gp3 root volume; a public IPv4 address
 per running runner ($0.005 an hour); no NAT gateway; S3 reached through the free
 gateway endpoint; GHCR free; no cross-region transfer.
 
-Since D55 (2026-12-25) the Spot pool also takes `c5d`, `c5ad`, `m5d`, `m5ad`,
-`r5d` and `r5ad` `4xlarge`. The table below is not repriced: their seven-day
-average Spot prices ($0.26 to $0.41) are within or below the range above. See
+Since D55 (2026-12-25) the Spot pool also takes `m5d`, `m5ad`, `r5d` and
+`r5ad` `4xlarge`. The table below is not repriced: their seven-day average Spot
+prices ($0.36 to $0.41) are within the range above. See
 [T8.8](milestones/M8/T8.8-spot-capacity.md).
 
 | Item | Low | Expected | High |
