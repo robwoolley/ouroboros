@@ -87,7 +87,8 @@ jobs:
     # group of its own for any other ref, so that a skipped dispatch cannot
     # displace a pending run on main.
     concurrency:
-      group: ${{ github.ref == 'refs/heads/main' && (inputs.profile == 'desktop' && 'cache-wrynose-desktop' || 'cache-wrynose') || format('cache-skipped-{0}', github.run_id) }}
+      group: ${{ github.ref == 'refs/heads/main' && (inputs.profile == 'desktop' && 'cache-wrynose-desktop' || 'cache-wrynose')
+        || format('cache-skipped-{0}', github.run_id) }}
       cancel-in-progress: false
     timeout-minutes: 240
     permissions: &permissions
@@ -157,7 +158,8 @@ jobs:
     # The same queue as above, which build has left by now. A retry that will be
     # skipped has a group of its own, so that it cannot displace a pending run.
     concurrency:
-      group: ${{ needs.build.outputs.result == '75' && (inputs.profile == 'desktop' && 'cache-wrynose-desktop' || 'cache-wrynose') || format('cache-skipped-{0}-retry', github.run_id) }}
+      group: ${{ needs.build.outputs.result == '75' && (inputs.profile == 'desktop' && 'cache-wrynose-desktop' || 'cache-wrynose')
+        || format('cache-skipped-{0}-retry', github.run_id) }}
       cancel-in-progress: false
     timeout-minutes: 240
     permissions: *permissions

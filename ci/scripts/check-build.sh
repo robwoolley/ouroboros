@@ -668,9 +668,14 @@ for name in build cache-seed; do
 done
 # One queue per cache name (D54).
 build_queue="(inputs.profile == 'desktop' && 'cache-wrynose-desktop' || 'cache-wrynose')"
-check "build.yml: only main joins its cache name's queue" grep -q -F \
-    "group: \${{ github.ref == 'refs/heads/main' && $build_queue || format('cache-skipped-{0}', github.run_id) }}" \
-    "$repo/.github/workflows/build.yml"
+# group <job>: that job's concurrency group in build.yml, as YAML reads it (the
+# expressions are wrapped over two lines).
+group() {
+    python3 -I -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]]["concurrency"]["group"])' \
+        "$repo/.github/workflows/build.yml" "$1"
+}
+check "build.yml: only main joins its cache name's queue" test "$(group build)" = \
+    "\${{ github.ref == 'refs/heads/main' && $build_queue || format('cache-skipped-{0}', github.run_id) }}"
 for pool in ondemand spot; do
     check "cache-seed.yml: only the chosen job ($pool) joins cache-wrynose" grep -q -F \
         "group: \${{ github.ref == 'refs/heads/main' && inputs.pool == '$pool' && 'cache-wrynose' || format('cache-skipped-{0}-$pool', github.run_id) }}" \
@@ -734,12 +739,17 @@ retry_job() {
     for line in "    needs: $first" \
         "    if: always() && !cancelled() && $guards && $result" \
         '    runs-on: ouroboros-ondemand' \
-        "      group: \${{ $result && $queue || format('cache-skipped-{0}-retry', github.run_id) }}" \
         '      cancel-in-progress: false' \
         "    timeout-minutes: $limit" \
         '    permissions: *permissions' '    outputs: *outputs' '    env: *env' '    steps: *steps'; do
         check "$wf: $id has: $line" has "$wf" "$id" "$line"
     done
+    local expected="\${{ $result && $queue || format('cache-skipped-{0}-retry', github.run_id) }}"
+    if [ "$wf" = build ]; then
+        check "$wf: $id has the queue" test "$(group "$id")" = "$expected"
+    else
+        check "$wf: $id has the queue" has "$wf" "$id" "      group: $expected"
+    fi
     # What the aliases stand for, and that the first job runs the same.
     for line in '    permissions: &permissions' '    outputs: &outputs' '    env: &env' '    steps: &steps'; do
         check "$wf: the anchor is in the jobs: ${line##* }" test "$(grep -c -x -F -e "$line" "$repo/.github/workflows/$wf.yml")" = 1
