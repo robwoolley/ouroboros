@@ -1,0 +1,18 @@
+Use the system gz-transport 15.2.0
+
+The vendor package requires gz-transport 15.2.1 with EXACT, and the recipe in
+meta-ros-common is 15.2.0, so the system library is not accepted.
+
+Upstream-Status: Inappropriate [meta-ros needs a gz-transport 15.2.1 recipe]
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -5,7 +5,7 @@
+ # Project-specific settings
+ set(LIB_VER_MAJOR 15)
+ set(LIB_VER_MINOR 2)
+-set(LIB_VER_PATCH 1)
++set(LIB_VER_PATCH 0)
+ set(LIB_VER_SUFFIX "")
+ 
+ # Derived variables
