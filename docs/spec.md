@@ -168,6 +168,7 @@ ouroboros/
   .github/workflows/dry-run.yml        M1: kas checkout + bitbake --dry-run
   .github/workflows/build.yml          M4: skeleton; M5: real build (writes only when trusted)
   .github/workflows/cache-seed.yml     cache seed (writes); dispatch only until a schedule is added
+  .github/workflows/sync-pr.yml        M8: build a superflore sync PR, read only; dispatch only (D52)
   .github/workflows/oidc-renewal.yml   checks a token is still issued late in a job (M5)
   .github/actions/cache-build/         host steps shared by build and seed (M5)
   .github/workflows/sstate-prune.yml   weekly prune dry run; delete by hand (M7)
@@ -219,7 +220,8 @@ ouroboros/
 | `YOCTO_RELEASE` | workflow | `wrynose` | Yocto branch |
 | `KAS_MACHINE` | workflow | `qemux86-64` | MACHINE |
 | `TARGET` | workflow input | `ros-image-core` | bitbake target |
-| `META_ROS_URL` / `META_ROS_REF` | workflow input | empty | build a meta-ros fork or branch |
+| `META_ROS_REF` | `sync-pr.yml` only | empty | build one meta-ros commit (40 hex); needs `CACHE_WRITE=0` and the default profile (D52) |
+| `META_ROS_URL` | none | empty | refused: builds of a meta-ros fork are not supported |
 | `CROPS_IMAGE` | repo variable | `ghcr.io/robwoolley/ouroboros/crops-ci@sha256:…` | build container, by digest |
 | `WORKDIR` | workflow / runner AMI | `$GITHUB_WORKSPACE`, later `/mnt/nvme/work` | the CROPS workdir |
 | `KAS_WORK_DIR`, `DL_DIR`, `SSTATE_DIR` | dry-run.sh / build script | under `WORKDIR` | kas and bitbake directories |
@@ -502,9 +504,9 @@ US region; sandbox and prod in one account; one public repo; GitHub-hosted M1;
 
 - [ ] **meta-ros branch.** ros/meta-ros has no `lyrical` branch. The build
       branch's Wrynose config builds the `wrynose` branch, which contains
-      `meta-ros2-lyrical`. CI uses that by default; `META_ROS_URL` and
-      `META_ROS_REF` can point it at another branch or fork. Which branch
-      should be the default?
+      `meta-ros2-lyrical`. CI uses that by default; only `sync-pr.yml` can point
+      it at another commit (`META_ROS_REF`, D52). Which branch should be the
+      default?
 - [ ] **Region.** Chosen in M0 from `scripts/aws/check-account.sh` output.
 - [ ] **ECR or GHCR** for the build image once runners are on AWS (D7).
 - [ ] Does the meta-ros DISTRO configuration still match enough of the Yocto
