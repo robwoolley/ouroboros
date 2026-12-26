@@ -44,7 +44,7 @@ D46 to D54 were accepted on 2026-12-24, D55 on 2026-12-25, D56 on 2026-12-26.
 | Task | Owner | Status | Doc |
 | --- | --- | --- | --- |
 | T8.1 Desktop profile | container-build, workflows, cache-ops (manifest key) | done | [T8.1](T8.1-desktop-full.md) |
-| T8.2 Build desktop-full on the runners | orchestrator | in progress | [T8.2](T8.2-desktop-runs.md) |
+| T8.2 Build desktop-full on the runners | orchestrator | done | [T8.2](T8.2-desktop-runs.md) |
 | T8.3 Prune the desktop cache | cache-ops, workflows | todo | [T8.3](T8.3-prune-desktop.md) |
 | T8.4 Build superflore sync PRs | workflows, container-build | todo | [T8.4](T8.4-sync-pr-builds.md) |
 | T8.5 Size the ROS world build | container-build | todo | [T8.5](T8.5-ros-world.md) |
@@ -62,5 +62,5 @@ merges and desktop writes for that time.
 ## Implementation
 
 T8.1 is done: the `desktop` profile resolves `desktop-full` in local parses and
-built `zlib-native` through `build.sh` in the build image. Nothing has run on a
-runner yet (T8.2).
+built `zlib-native` through `build.sh` in the build image. `desktop-full` has built and
+rebuilt warm on the runners (T8.2).
