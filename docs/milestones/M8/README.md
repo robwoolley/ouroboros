@@ -37,7 +37,7 @@ schedule on. Each paid run needs Rob's OK.
 
 ## Decisions
 
-D46 to D54 were accepted on 2026-12-24, D55 on 2026-12-25.
+D46 to D54 were accepted on 2026-12-24, D55 on 2026-12-25, D56 on 2026-12-26.
 
 ## Tasks
 
