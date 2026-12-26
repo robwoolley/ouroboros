@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-24",
+  "updated": "2026-12-26",
   "current_milestone": "M7",
   "milestones": [
     {"id": "M0", "title": "Workspace and guardrails", "status": "done",
