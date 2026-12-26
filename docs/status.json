@@ -83,7 +83,7 @@
        {"id": "T8.5", "title": "Size the ROS world build", "status": "todo"},
        {"id": "T8.6", "title": "Upstream contributions", "status": "todo"},
        {"id": "T8.7", "title": "Verify M8", "status": "todo"},
-       {"id": "T8.8", "title": "A wider Spot pool", "status": "in_progress"}
+       {"id": "T8.8", "title": "A wider Spot pool", "status": "done"}
      ]}
   ],
   "tests": {
