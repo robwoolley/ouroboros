@@ -1,0 +1,147 @@
+Subject: [PATCH] fetch2/wget: speed up checkstatus() on HTTPS and on 404
+
+checkstatus() is called once for every sstate object looked for on a
+mirror. Two things make this slow with an https:// mirror:
+
+Only http:// connections are taken from the connection cache, so every
+https:// request needs a new TCP connection and TLS handshake. Cache those
+too. http.client still makes the connection, so certificate and hostname
+verification are unchanged, and the cache key keeps TLS, plain, unverified
+and proxy tunnel connections apart.
+
+HTTPError is a subclass of URLError, so a 404 was retried. It is a definite
+answer: return False at once.
+
+A connection is only reused after HEAD. The body of the GET fallback (403 or
+405 on HEAD) is no longer read.
+
+Upstream-Status: Pending
+
+AI-Generated: Claude Code (Anthropic) with Claude Sonnet 5.6 (claude-sonnet-5-6)
+---
+diff --git a/lib/bb/fetch2/wget.py b/lib/bb/fetch2/wget.py
+index 58f1a86e7..d0fddafa9 100644
+--- a/lib/bb/fetch2/wget.py
++++ b/lib/bb/fetch2/wget.py
+@@ -12,6 +12,7 @@ BitBake build tools.
+ #
+ # Based on functions from the base bb module, Copyright 2003 Holger Schurig
+ 
++import functools
+ import shlex
+ import re
+ import tempfile
+@@ -166,6 +167,28 @@ class Wget(FetchMethod):
+                     if self._tunnel_host:
+                         self._tunnel()
+ 
++        class HTTPSConnectionCache(http.client.HTTPSConnection):
++            def connect(self):
++                """
++                Reuse a cached TLS connection, or let http.client make (and
++                verify) a new one.
++                """
++                # The cache is keyed by (host, port). Keep TLS sockets apart
++                # from plain ones, verified from unverified (and by CA
++                # location), and for a proxy, apart by the tunnel's endpoint.
++                self.cache_host = "https %s %s %s %s %s:%s" % (
++                    self._context.verify_mode, os.environ.get("SSL_CERT_FILE"),
++                    os.environ.get("SSL_CERT_DIR"), self.host,
++                    self._tunnel_host, self._tunnel_port)
++
++                sock = fetch.connection_cache.get_connection(self.cache_host, self.port)
++                if sock:
++                    # Any proxy tunnel and the handshake are already done
++                    self.sock = sock
++                else:
++                    super().connect()
++                    fetch.connection_cache.add_connection(self.cache_host, self.port, self.sock)
++
+         class CacheHTTPHandler(urllib.request.HTTPHandler):
+             def http_open(self, req):
+                 return self.do_open(HTTPConnectionCache, req)
+@@ -230,7 +253,7 @@ class Wget(FetchMethod):
+                     # If it still fails, we give up, which can happen for bad
+                     # HTTP proxy settings.
+                     if fetch.connection_cache:
+-                        fetch.connection_cache.remove_connection(h.host, h.port)
++                        fetch.connection_cache.remove_connection(getattr(h, "cache_host", h.host), h.port)
+                     h.close()
+                     raise
+ 
+@@ -246,8 +269,12 @@ class Wget(FetchMethod):
+                 # out of socket._fileobject() and into a base class.
+                 r.recv = r.read
+ 
+-                # no data, just have to read
+-                r.read()
++                # A HEAD response has no body, so reading it leaves the connection
++                # ready for the next request. Do not download the body of the GET
++                # fallback; its connection cannot be reused.
++                reusable = req.get_method() == "HEAD"
++                if reusable:
++                    r.read()
+                 class fp_dummy(object):
+                     def read(self):
+                         return ""
+@@ -261,13 +288,27 @@ class Wget(FetchMethod):
+                 resp.code = r.status
+                 resp.msg = r.reason
+ 
+-                # Close connection when server request it.
+-                if fetch.connection_cache is not None:
+-                    if 'Connection' in r.msg and r.msg['Connection'] == 'close':
+-                        fetch.connection_cache.remove_connection(h.host, h.port)
++                # Close connection when server request it, or it can't be reused.
++                if fetch.connection_cache is None:
++                    if not reusable:
++                        h.close()
++                elif r.will_close or not reusable:
++                    fetch.connection_cache.remove_connection(getattr(h, "cache_host", h.host), h.port)
++                    h.close()
++                if not reusable:
++                    r.close()
+ 
+                 return resp
+ 
++        class CacheHTTPSHandler(urllib.request.HTTPSHandler):
++            def __init__(self, context):
++                super().__init__(context=context)
++                self.ssl_context = context
++
++            def https_open(self, req):
++                return CacheHTTPHandler.do_open(self, functools.partial(
++                    HTTPSConnectionCache, context=self.ssl_context), req)
++
+         class HTTPMethodFallback(urllib.request.BaseHandler):
+             """
+             Fallback to GET if HEAD is not allowed (405 HTTP error)
+@@ -379,11 +420,16 @@ class Wget(FetchMethod):
+             else:
+                 context = ssl._create_unverified_context()
+ 
++            if fetch.connection_cache is None:
++                https_handler = urllib.request.HTTPSHandler(context=context)
++            else:
++                https_handler = CacheHTTPSHandler(context)
++
+             handlers = [FixedHTTPRedirectHandler,
+                         HTTPMethodFallback,
+                         urllib.request.ProxyHandler(),
+                         CacheHTTPHandler(),
+-                        urllib.request.HTTPSHandler(context=context)]
++                        https_handler]
+             opener = urllib.request.build_opener(*handlers)
+ 
+             try:
+@@ -420,7 +466,9 @@ class Wget(FetchMethod):
+                 with opener.open(r, timeout=100) as response:
+                     pass
+             except (urllib.error.URLError, OSError, http.client.RemoteDisconnected) as e:
+-                if try_again:
++                # A 404 is a definite answer, asking again won't change it
++                not_found = isinstance(e, urllib.error.HTTPError) and e.code == 404
++                if try_again and not not_found:
+                     logger.debug2("checkstatus: trying again after exception %s" % str(e))
+                     return self.checkstatus(fetch, ud, d, False)
+                 else:

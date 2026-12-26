@@ -25,6 +25,14 @@ repos:
   ouroboros:
     layers:
       ci/layers/meta-ros-ci:
+  # Reuse HTTPS connections and do not ask twice after a 404 when looking for
+  # sstate on a mirror (T8.2). To be sent upstream; drop it once the pinned
+  # bitbake has it. It changes bitbake only, so no task signature changes.
+  bitbake:
+    patches:
+      checkstatus:
+        repo: ouroboros
+        path: ci/kas/patches/bitbake/0001-fetch2-wget-faster-checkstatus.patch
 
 local_conf_header:
   ci-mirrors: |
