@@ -2,6 +2,10 @@
 # (T5.2). A composite action, not a reusable workflow: the write role's trust
 # names the calling workflow file (job_workflow_ref).
 #
+# META_ROS_REF (M8, T8.4, sync-pr.yml only; unset otherwise) is a 40-hex commit
+# of the ros layer to build instead of the locked one. It needs CACHE_WRITE=0,
+# the default profile and no write-role input.
+#
 # The caller checks out ouroboros into GITHUB_WORKSPACE/ouroboros (with
 # persist-credentials: false), gives the job id-token: write, and sets these in
 # the job's env: CROPS_IMAGE, CI_REGION, WORKDIR, KAS_WORK_DIR, CI_MIRROR_DIR,
@@ -64,6 +68,8 @@ runs:
   steps:
     - name: Check configuration and inputs
       shell: bash
+      env:
+        WRITE_ROLE: ${{ inputs.write-role }}
       run: |
         die() { echo "::error::$1"; exit 2; }
         # The time limit counts from here, as the job's own timeout does from
@@ -96,9 +102,17 @@ runs:
         [[ "$CACHE_SESSION_SECONDS" =~ ^(900|3600)$ ]] || die "session_seconds must be 900 or 3600."
         [[ "$CROPS_IMAGE" == *@sha256:* ]] || die "Repository variable CROPS_IMAGE is not set or not pinned by digest."
         [ -n "$CI_REGION" ] || die "Repository variable CI_REGION is not set."
-        # The callers have no meta-ros inputs, so these can only come from
-        # the runner or from an edit, and either would change what is built.
-        [ -z "${META_ROS_URL:-}${META_ROS_REF:-}" ] || die "META_ROS_URL and META_ROS_REF are not supported here."
+        # META_ROS_REF (sync-pr.yml only, T8.4) builds another commit of the
+        # ros layer. That code is untrusted: no write role and no cache writes.
+        [ -z "${META_ROS_URL:-}" ] || die "META_ROS_URL is not supported here."
+        if [ -n "${META_ROS_REF:-}" ]; then
+          [[ "$META_ROS_REF" =~ ^[0-9a-f]{40}$ ]] || die "META_ROS_REF must be a full commit."
+          [ "$CACHE_WRITE" = 0 ] || die "META_ROS_REF cannot write the cache."
+          [ -z "$WRITE_ROLE" ] || die "META_ROS_REF must not be given the write role."
+          [ "${CI_PROFILE:-default}" = default ] || die "META_ROS_REF needs the default profile."
+          [ "${MIRROR_ONLY:-0}" = 0 ] || die "META_ROS_REF cannot be combined with mirror_only."
+          [ "${MANIFEST_CHECK:-none}" = none ] || die "META_ROS_REF cannot be combined with manifest_check."
+        fi
         [ "${KAS_MACHINE:-}" = qemux86-64 ] || die "KAS_MACHINE must be qemux86-64."
         # Before the cache is touched. build.sh checks the same again.
         if [ "$CACHE_WRITE" = 1 ]; then

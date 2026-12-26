@@ -38,6 +38,8 @@
 #      `${{ inputs.runner || 'ubuntu-24.04' }}` (inputs is empty on push and
 #      pull_request, so those stay hosted), and every other line that names a
 #      label must be an entry of the `options:` list or mention `inputs.runner`.
+#      DIR/sync-pr.yml follows the same rules, but may also run a job on
+#      ubuntu-24.04 (its poll job; T8.4).
 #      Matching is by path, so a composite action named dry-run.yml is not exempt.
 #
 # Remaining limits: this is a line-based awk scan, not a YAML parser. It
@@ -203,12 +205,13 @@ label_re='ouroboros-(spot|ondemand)'
 
 check_labels() {
   local f="$1"
-  local mode=other
+  local mode=other hosted_ok=0
   [[ "$f" == "$dir/dry-run.yml" ]] && mode=dry-run
   case "$f" in
     "$dir/runner-check.yml" | "$dir/build.yml" | "$dir/cache-seed.yml") mode=dispatch-only ;;
+    "$dir/sync-pr.yml") mode=dispatch-only hosted_ok=1 ;;
   esac
-  awk -v mode="$mode" -v label_re="$label_re" -v base="${f##*/}" '
+  awk -v mode="$mode" -v hosted_ok="$hosted_ok" -v label_re="$label_re" -v base="${f##*/}" '
     function err(line, msg) {
       printf "::error file=%s,line=%d::%s\n", FILENAME, line, msg
       bad = 1
@@ -265,7 +268,7 @@ check_labels() {
     line ~ /^ *(- )?runs-on:/ {
       v = line; sub(/^ *(- )?runs-on:[ ]*/, "", v); sub(/[ ]+#.*$/, "", v)
       n_runs_on++
-      if (mode == "dispatch-only" && v !~ ("^" label_re "$"))
+      if (mode == "dispatch-only" && v !~ ("^" label_re "$") && !(hosted_ok == 1 && v == "ubuntu-24.04"))
         err(FNR, "runs-on: in " base " must be exactly a single ouroboros-spot or ouroboros-ondemand label")
       if (mode == "dry-run" && v != "${{ inputs.runner || \047ubuntu-24.04\047 }}")
         err(FNR, "runs-on: in dry-run.yml must be exactly ${{ inputs.runner || \047ubuntu-24.04\047 }}")

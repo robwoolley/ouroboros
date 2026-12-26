@@ -79,5 +79,8 @@ jobs:
       - name: sstate-prune.py offline tests (stub aws)
         run: python3 -I ci/scripts/check-sstate-prune.py
 
+      - name: sync-pr-poll.py offline tests (stand-in API)
+        run: python3 -I ci/scripts/check-sync-pr.py
+
       - name: build.sh, accounting, crops-run.sh and workflow guard tests (stubs)
         run: ci/scripts/check-build.sh

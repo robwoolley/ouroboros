@@ -1,0 +1,139 @@
+# M8 (T8.4, D52): build a superflore sync PR of ros/meta-ros for Lyrical on
+# Wrynose. The cache is read and never written.
+#
+# Dispatch only, from main only. There is no schedule: it is turned on only
+# after Rob has seen what one run costs. The build job starts a Spot instance
+# (costs money).
+#   gh workflow run sync-pr.yml --ref main            # newest unbuilt open PR
+#   gh workflow run sync-pr.yml --ref main -f pr=1935 # that PR, open or merged
+# Do not dispatch it while a real prune runs: the prune may delete objects
+# that are being copied in.
+#
+# Why a file of its own: the write role's trust policy names build.yml and
+# cache-seed.yml (job_workflow_ref), so no job in this file can assume it. The
+# file name is also part of the "already built" check (sync-pr-poll.py).
+#
+# The PR's recipes are untrusted code. They run only in the build container,
+# which gets no AWS credentials and cannot reach the metadata service (D19,
+# D24). No host step checks out or runs anything from the PR.
+#
+# A Spot interruption is not retried: dispatch the PR number again.
+#
+# Needs the repository secrets AWS_ROLE_READ and CI_BUCKET (D22), and the
+# variables CI_REGION and CROPS_IMAGE. Never AWS_ROLE_WRITE.
+
+name: sync-pr
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "ros/meta-ros PR number; empty picks the newest unbuilt open sync PR"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  poll:
+    if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      pr: ${{ steps.poll.outputs.pr }}
+      sha: ${{ steps.poll.outputs.sha }}
+      ahead: ${{ steps.poll.outputs.ahead }}
+      behind: ${{ steps.poll.outputs.behind }}
+    steps:
+      - name: Check out ouroboros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Pick a sync PR
+        id: poll
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr }}
+        run: python3 -I ci/scripts/sync-pr-poll.py
+
+  build:
+    needs: poll
+    if: needs.poll.outputs.sha != '' && github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main'
+    # sync-pr-poll.py looks for this exact name in past runs.
+    name: build PR ${{ needs.poll.outputs.pr }} at ${{ needs.poll.outputs.sha }}
+    runs-on: ouroboros-spot
+    # A queue of its own, not the cache's: this job saves nothing. It keeps two
+    # sync builds from taking both Spot slots.
+    concurrency:
+      group: sync-pr-build
+      cancel-in-progress: false
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      CROPS_IMAGE: ${{ vars.CROPS_IMAGE }}
+      CI_REGION: ${{ vars.CI_REGION }}
+      # Instance-store disk. Must not contain the checkout in GITHUB_WORKSPACE.
+      WORKDIR: /mnt/nvme/work
+      KAS_WORK_DIR: /mnt/nvme/work/build
+      CI_MIRROR_DIR: /mnt/nvme/work/ci-mirror
+      CI_OUTBOX_DIR: /mnt/nvme/work/ci-outbox
+      CI_HASHSERV_DB: /mnt/nvme/work/build/build/cache/hashserv.db
+      # Must match ci/kas/lyrical-wrynose-qemux86-64.yml.
+      ROS_DISTRO: lyrical
+      YOCTO_RELEASE: wrynose
+      KAS_MACHINE: qemux86-64
+      TARGET: ros-image-core
+      CI_PROFILE: default
+      # The one thing that differs from a build of main: the "ros" layer.
+      META_ROS_REF: ${{ needs.poll.outputs.sha }}
+      MIRROR_ONLY: "0"
+      MANIFEST_CHECK: none
+      CACHE_WRITE: "0"
+      USE_CDN: "1"
+      CACHE_SESSION_SECONDS: "3600"
+      FETCH_ALL: "0"
+      BUILD_LIMIT_SECONDS: "10800"
+      BUILD_STOP_GRACE: "900"
+      CACHE_DRAIN_TIMEOUT: "900"
+      CROPS_NAME: ouroboros-build-${{ github.run_id }}-${{ github.run_attempt }}
+      SPOT_GRACE: "15"
+      SPOT_STOP_AFTER: "40"
+    steps:
+      - name: Check the PR number and commit, and summarise
+        env:
+          PR_NUMBER: ${{ needs.poll.outputs.pr }}
+          AHEAD: ${{ needs.poll.outputs.ahead }}
+          BEHIND: ${{ needs.poll.outputs.behind }}
+        run: |
+          die() { echo "::error::$1"; exit 2; }
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,6}$ ]] || die "Bad PR number."
+          [[ "$META_ROS_REF" =~ ^[0-9a-f]{40}$ ]] || die "Bad commit."
+          [[ "$AHEAD" =~ ^[0-9]{1,7}$ && "$BEHIND" =~ ^[0-9]{1,7}$ ]] || die "Bad commit counts."
+          {
+            echo "### Sync PR ros/meta-ros#$PR_NUMBER"
+            echo
+            echo "- Commit built: \`$META_ROS_REF\` (the PR's own head, not a merge with wrynose)"
+            echo "- Compared with the ros commit of our lock: $AHEAD ahead, $BEHIND behind"
+            echo "- Cache: read only"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check out ouroboros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ouroboros
+          persist-credentials: false
+
+      - name: Build with the cache, read only
+        uses: ./ouroboros/.github/actions/cache-build
+        with:
+          bucket: ${{ secrets.CI_BUCKET }}
+          read-role: ${{ secrets.AWS_ROLE_READ }}
