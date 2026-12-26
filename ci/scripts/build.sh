@@ -236,8 +236,8 @@ if [ -n "$META_ROS_REF" ]; then
     # The lock file also pins "ros": an override that did not take effect would
     # build our own commit and pass. Ask git what is checked out.
     head_file="$LOGDIR/ros-head"
-    # shellcheck disable=SC2016  # expanded by the shell kas starts in each repo
     rm -f -- "$head_file"
+    # shellcheck disable=SC2016  # expanded by the shell kas starts in each repo
     kas for-all-repos "$config" \
         'if [ "$KAS_REPO_NAME" = ros ]; then git rev-parse HEAD > '"$(printf '%q' "$head_file")"'; fi' ||
         fail 2 "could not read the checked-out meta-ros commit"
