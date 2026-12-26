@@ -38,8 +38,14 @@
 #                  USE_CDN=0, and an empty SSTATE_DIR and CI_MIRROR_DIR/sstate
 #                  (the host then does not copy sstate in). Our download mirror
 #                  and the hash database are used as in any build.
-# The configuration is fixed: META_ROS_URL and META_ROS_REF must be empty, and
-# with CACHE_WRITE=1 no other KAS_* variable may be set.
+#   META_ROS_REF   empty (default), or a 40-hex commit to build in the "ros"
+#                  layer instead of the locked one (T8.4, sync PRs). The code
+#                  is untrusted: needs CACHE_WRITE=0, MIRROR_ONLY=0,
+#                  MANIFEST_CHECK=none and CI_PROFILE=default. The build fails
+#                  with 2 unless that commit is the one checked out. Only the
+#                  format is checked here; the caller vouches for the source.
+# The configuration is otherwise fixed: META_ROS_URL must be empty, and with
+# CACHE_WRITE=1 no other KAS_* variable may be set.
 #
 # Logs, under fixed names (the host collects them): KAS_WORK_DIR/ci-logs/
 #   kas-checkout.log kas-dump-resolved.yml bitbake.log fetch.log local.conf
@@ -116,7 +122,14 @@ fi
 # Only the pinned configuration is built. What main writes to the cache is
 # read by every later build, so nothing may redirect what a writing build uses.
 [ -z "${META_ROS_URL:-}" ] || fail 2 "META_ROS_URL is not supported by this build"
-[ -z "${META_ROS_REF:-}" ] || fail 2 "META_ROS_REF is not supported by this build"
+META_ROS_REF="${META_ROS_REF:-}"
+if [ -n "$META_ROS_REF" ]; then
+    [[ "$META_ROS_REF" =~ ^[0-9a-f]{40}$ ]] || fail 2 "META_ROS_REF must be a full commit"
+    [ "$CACHE_WRITE" = 0 ] || fail 2 "META_ROS_REF needs CACHE_WRITE=0"
+    [ "$MIRROR_ONLY" = 0 ] || fail 2 "META_ROS_REF needs MIRROR_ONLY=0"
+    [ "$MANIFEST_CHECK" = none ] || fail 2 "META_ROS_REF needs MANIFEST_CHECK=none"
+    [ "$CI_PROFILE" = default ] || fail 2 "META_ROS_REF needs CI_PROFILE=default"
+fi
 [ "${KAS_MACHINE:-qemux86-64}" = qemux86-64 ] || fail 2 "KAS_MACHINE must be qemux86-64"
 if [ "$CACHE_WRITE" = 1 ]; then
     for name in "${!KAS_@}"; do
@@ -202,6 +215,38 @@ kas checkout "$config" 2>&1 | tee "$LOGDIR/kas-checkout.log"
 ! grep -q -e 'without commit' -e 'deprecated refspec' "$LOGDIR/kas-checkout.log" ||
     fail 2 "a layer repository is not locked (ci/kas/*.lock.yml)"
 echo "::endgroup::"
+
+# A sync PR's commit (T8.4). The checkout above has cloned "ros" at the locked
+# commit. Its branch does not hold the PR's commit, and kas refuses a commit
+# that is not on the branch it names, so the override drops the branch. kas
+# would then not fetch a commit whose branch is gone, so fetch it by name.
+if [ -n "$META_ROS_REF" ]; then
+    echo "::group::meta-ros commit $META_ROS_REF"
+    # shellcheck disable=SC2016  # expanded by the shell kas starts in each repo
+    kas for-all-repos "$config" \
+        'if [ "$KAS_REPO_NAME" = ros ]; then git fetch -q --no-tags origin '"$META_ROS_REF"'; fi' ||
+        fail 2 "could not fetch the meta-ros commit"
+    # In the ouroboros checkout: kas wants every file it is given in one
+    # repository. Last, so that it wins over the lock file.
+    printf 'header:\n  version: 14\noverrides:\n  repos:\n    ros:\n      commit: "%s"\n      branch: null\n' \
+        "$META_ROS_REF" > "$kas_dir/sync-pr-ref.yml" || fail 2 "cannot write the override"
+    config+=":$kas_dir/sync-pr-ref.yml"
+    kas checkout "$config" 2>&1 | tee -a "$LOGDIR/kas-checkout.log"
+    [ "${PIPESTATUS[0]}" = 0 ] || fail 2 "kas checkout of the meta-ros commit failed"
+    # The lock file also pins "ros": an override that did not take effect would
+    # build our own commit and pass. Ask git what is checked out.
+    head_file="$LOGDIR/ros-head"
+    # shellcheck disable=SC2016  # expanded by the shell kas starts in each repo
+    rm -f -- "$head_file"
+    kas for-all-repos "$config" \
+        'if [ "$KAS_REPO_NAME" = ros ]; then git rev-parse HEAD > '"$(printf '%q' "$head_file")"'; fi' ||
+        fail 2 "could not read the checked-out meta-ros commit"
+    head="$(cat -- "$head_file" 2>/dev/null)"
+    [ "$head" = "$META_ROS_REF" ] ||
+        fail 2 "the ros layer is not at the requested commit"
+    echo "ros layer checked out at $head"
+    echo "::endgroup::"
+fi
 
 echo "::group::Resolved configuration (every layer's commit)"
 kas dump --resolve-refs "$config" > "$LOGDIR/kas-dump-resolved.yml" || fail 2 "kas dump failed"
