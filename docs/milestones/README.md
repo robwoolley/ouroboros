@@ -14,7 +14,7 @@ of the [spec](../spec.md). Live status is in [status.json](../status.json).
 | [M5](M5/README.md) | ros-image-core cold seed and warm rebuild | T04, T05, T06, T08 | done |
 | [M6](M6/README.md) | Spot resilience | T07 | done |
 | [M7](M7/README.md) | Cache ops | T09, T10 | in progress |
-| [M8](M8/README.md) | Expand | `desktop-full` builds and rebuilds warm; `ros-image-core` still meets T05; a sync PR is built read-only (D51) | todo |
+| [M8](M8/README.md) | Expand | `desktop-full` builds and rebuilds warm; `ros-image-core` still meets T05; a sync PR is built read-only (D51) | in progress |
 
 Every milestone and task has a document with three sections: **Objective**,
 **Method** and **Implementation**. Use the templates
@@ -24,3 +24,12 @@ Every milestone and task has a document with three sections: **Objective**,
 "drafted" means the files were written in the planning session on
 2026-12-20 but nothing has been run yet; the task's Implementation section
 says what remains.
+
+## Future work
+
+Wanted, but not planned in any milestone yet.
+
+| Item | Deferred until | Notes |
+| --- | --- | --- |
+| Build the ROS world (`packagegroup-ros-world-lyrical`) | Rob picks it up, after T8.5 has sized it (D53) | Plan it from T8.5's figures and recommendation. |
+| Run parse checks on the Spot runners | World build work starts | Local parses are slow on a laptop. `dry-run` with `runner=ouroboros-spot` covers only a plain dry run of the default profile. Other kas variants, signature dumps and counting cache hits need a workflow change; the last also needs AWS read access and a security review. Each run is paid. |
