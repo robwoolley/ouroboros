@@ -50,7 +50,7 @@ D46 to D54 were accepted on 2026-12-24, D55 on 2026-12-25, D56 on 2026-12-26.
 | T8.5 Size the ROS world build | container-build | todo | [T8.5](T8.5-ros-world.md) |
 | T8.6 Upstream contributions | orchestrator, container-build | todo | [T8.6](T8.6-upstream.md) |
 | T8.7 Verify M8 | verifier | todo | [T8.7](T8.7-verify.md) |
-| T8.8 A wider Spot pool | infra | in progress | [T8.8](T8.8-spot-capacity.md) |
+| T8.8 A wider Spot pool | infra | done | [T8.8](T8.8-spot-capacity.md) |
 
 Order: T8.1, then T8.2. T8.4 after T8.1, since both change `build.sh` and the
 build action. T8.3 after T8.2 and the M7 gate. T8.5 after T8.2. T8.6 at any
