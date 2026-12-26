@@ -116,6 +116,11 @@ no_kas() { [[ ! -e "$tmp/kas.log" ]]; }
 logged() { grep -q -e "$1" "$tmp/kas.log"; }
 not_logged() { ! grep -q -e "$1" "$tmp/kas.log"; }
 
+ref=0123456789012345678901234567890123456789
+for bad in CACHE_WRITE=1 CI_PROFILE=desktop MANIFEST_CHECK=warm MIRROR_ONLY=1; do
+    check "META_ROS_REF with $bad is refused" run 2 "META_ROS_REF=$ref" USE_CDN=0 "$bad"
+    check "no kas then ($bad)" no_kas
+done
 check "a default build passes" run 0
 check "default target" logged 'spot-stop zlib-native$'
 check "CDN fragment with USE_CDN=1" logged 'mirrors.yml:.*mirror-cdn.yml'
