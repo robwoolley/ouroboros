@@ -19,8 +19,10 @@
 # The file name is fixed: the write role's trust policy names build.yml.
 #
 # The host steps are in .github/actions/cache-build, shared with
-# cache-seed.yml. The build is asked to stop 180 minutes into the job, so that
-# a slow build still reports its figures (T5.7).
+# cache-seed.yml. The build is asked to stop 180 minutes into a job of 240, so
+# that a slow build still reports its figures (T5.7). The desktop profile has 420
+# into 480, as the seed does: llvm alone takes about two and a half hours (T8.2).
+# The runner's watchdog stops the instance at 540 minutes.
 #
 # A Spot interruption (M6, D36): when the build job's result is 75, the retry
 # job runs the same steps once more, on on-demand (costs money). Nothing else is
@@ -90,7 +92,7 @@ jobs:
       group: ${{ github.ref == 'refs/heads/main' && (inputs.profile == 'desktop' && 'cache-wrynose-desktop' || 'cache-wrynose')
         || format('cache-skipped-{0}', github.run_id) }}
       cancel-in-progress: false
-    timeout-minutes: 240
+    timeout-minutes: ${{ inputs.profile == 'desktop' && 480 || 240 }}
     permissions: &permissions
       contents: read
       id-token: write
@@ -124,7 +126,7 @@ jobs:
       FETCH_ALL: "0"
       # Seconds from the start: bitbake is asked to stop, then gets the grace
       # for its running tasks. Both fit well inside timeout-minutes.
-      BUILD_LIMIT_SECONDS: "10800"
+      BUILD_LIMIT_SECONDS: ${{ inputs.profile == 'desktop' && '25200' || '10800' }}
       BUILD_STOP_GRACE: "900"
       # Leaves time for the upload inside the job timeout.
       CACHE_DRAIN_TIMEOUT: "900"
@@ -161,7 +163,7 @@ jobs:
       group: ${{ needs.build.outputs.result == '75' && (inputs.profile == 'desktop' && 'cache-wrynose-desktop' || 'cache-wrynose')
         || format('cache-skipped-{0}-retry', github.run_id) }}
       cancel-in-progress: false
-    timeout-minutes: 240
+    timeout-minutes: ${{ inputs.profile == 'desktop' && 480 || 240 }}
     permissions: *permissions
     outputs: *outputs
     defaults: *defaults

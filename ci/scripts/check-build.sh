@@ -652,6 +652,13 @@ action="$repo/.github/actions/cache-build/action.yml"
 for name in build cache-seed; do
     yml="$repo/.github/workflows/$name.yml"
     value() { sed -n "s/^      $1: //p" "$yml" | tr -d '"'; }
+    # for_profile <profile> <value>: what a "desktop && X || Y" expression gives
+    # that profile; any other value is for every profile.
+    for_profile() {
+        local n=2
+        [ "$1" != desktop ] || n=1
+        sed -E "s/^\\\$\{\{ inputs\.profile == 'desktop' && '?([0-9]+)'? \|\| '?([0-9]+)'? \}\}\$/\\$n/" <<< "$2"
+    }
     check "$name: CI_HASHSERV_DB is bitbake's database under KAS_WORK_DIR" \
         test "$(value CI_HASHSERV_DB)" = "$(value KAS_WORK_DIR)/build/cache/hashserv.db"
     check "$name: the mirror is under WORKDIR" test "$(value CI_MIRROR_DIR)" = "$(value WORKDIR)/ci-mirror"
@@ -659,10 +666,24 @@ for name in build cache-seed; do
     check "$name runs the shared steps" grep -q -x -F '        uses: ./ouroboros/.github/actions/cache-build' "$yml"
     # The build's limit, its grace, the host's backstop margin and the drain
     # leave at least 10 minutes for the database, the logs and the summary.
-    spare=$(($(sed -n 's/^    timeout-minutes: //p' "$yml" | head -n 1) * 60 -
-        $(value BUILD_LIMIT_SECONDS) - $(value BUILD_STOP_GRACE) - 300 -
-        $(value CACHE_DRAIN_TIMEOUT) - 60))
-    check "$name: the time budget fits the job timeout" test "$spare" -ge 600
+    # cache-seed.yml has plain numbers, so both passes give the same there.
+    for profile in default desktop; do
+        minutes="$(for_profile "$profile" "$(sed -n 's/^    timeout-minutes: //p' "$yml" | head -n 1)")"
+        limit="$(for_profile "$profile" "$(value BUILD_LIMIT_SECONDS)")"
+        check "$name ($profile): the time limits are numbers" \
+            test -z "$(grep -v -x -E '[0-9]+' <<< "$minutes"$'\n'"$limit")"
+        spare=$((minutes * 60 - limit - $(value BUILD_STOP_GRACE) - 300 -
+            $(value CACHE_DRAIN_TIMEOUT) - 60))
+        check "$name ($profile): the time budget fits the job timeout" test "$spare" -ge 600
+        # The AMI's watchdog stops the instance at 540 minutes of uptime.
+        check "$name ($profile): the job ends before the watchdog" test "$minutes" -lt 540
+        if [ "$name" = build ]; then
+            expected="240 10800 900 900"
+            [ "$profile" != desktop ] || expected="480 25200 900 900"
+            check "build.yml ($profile): job minutes, build limit, grace and drain are $expected" test \
+                "$minutes $limit $(value BUILD_STOP_GRACE) $(value CACHE_DRAIN_TIMEOUT)" = "$expected"
+        fi
+    done
     check "$name: no workflow-level concurrency" test -z "$(grep '^concurrency:' "$yml")"
     check "$name: no static credentials action" test -z "$(grep 'configure-aws-credentials' "$yml")"
 done
@@ -759,7 +780,7 @@ retry_job() {
     # third attempt.
     check "$wf: nothing waits for the retry" test "$(grep -c -E '^ +needs:' "$repo/.github/workflows/$wf.yml")" = 1
 }
-retry_job build retry build 240 "$build_queue"
+retry_job build retry build "\${{ inputs.profile == 'desktop' && 480 || 240 }}" "$build_queue"
 retry_job cache-seed seed-retry seed-spot 480 "'cache-wrynose'"
 check "build.yml: the retry has the same shell" has build retry '    defaults: *defaults'
 # Least privilege: the workflow reads the contents, and the jobs add the token.
