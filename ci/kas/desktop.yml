@@ -24,6 +24,11 @@ header:
 repos:
   zenoh:
     branch: "wrynose"
+  # Fixes for recipes only desktop builds. A repository entry with no url or
+  # path is the checkout that holds this file.
+  ouroboros:
+    layers:
+      ci/layers/meta-ros-ci-desktop:
 
 local_conf_header:
   ci-desktop: |
