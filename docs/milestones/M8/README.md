@@ -47,7 +47,7 @@ D46 to D54 were accepted on 2026-12-24, D55 on 2026-12-25, D56 on 2026-12-26.
 | T8.2 Build desktop-full on the runners | orchestrator | done | [T8.2](T8.2-desktop-runs.md) |
 | T8.3 Prune the desktop cache | cache-ops, workflows | todo | [T8.3](T8.3-prune-desktop.md) |
 | T8.4 Build superflore sync PRs | workflows, container-build | todo | [T8.4](T8.4-sync-pr-builds.md) |
-| T8.5 Size the ROS world build | container-build | todo | [T8.5](T8.5-ros-world.md) |
+| T8.5 Size the ROS world build | container-build | done | [T8.5](T8.5-ros-world.md) |
 | T8.6 Upstream contributions | orchestrator, container-build | todo | [T8.6](T8.6-upstream.md) |
 | T8.7 Verify M8 | verifier | todo | [T8.7](T8.7-verify.md) |
 | T8.8 A wider Spot pool | infra | done | [T8.8](T8.8-spot-capacity.md) |
@@ -63,4 +63,5 @@ merges and desktop writes for that time.
 
 T8.1 is done: the `desktop` profile resolves `desktop-full` in local parses and
 built `zlib-native` through `build.sh` in the build image. `desktop-full` has built and
-rebuilt warm on the runners (T8.2).
+rebuilt warm on the runners (T8.2). World is sized (T8.5): it resolves only with
+about 100 packages skipped, and building it is future work.
