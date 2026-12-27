@@ -21,6 +21,7 @@ COMMIT = "e6df2c6e7689125a25f7cfd425c6b7fb7c729154"
 
 KAS = r"""#!/bin/bash
 echo "$*" >> "$STUB/kas.log"
+[ "${STUB_HANG:-}" != "$1" ] || sleep 40
 case "$1" in
     checkout)
         [ -z "${STUB_UNLOCKED:-}" ] || echo 'Using branch without commit for repository "x" is unsafe.'
@@ -35,6 +36,7 @@ echo "$*" >> "$STUB/bitbake.log"
 sleep "${STUB_SLEEP:-0}"
 case " $* " in
     *" -e "*)
+        [ "${STUB_HANG:-}" != environment ] || sleep 40
         echo 'WARNING: noise "x"'
         echo 'RDEPENDS:@WORLD@="good bad  other "' ;;
     *" -p "*) exit "${STUB_PARSE_RC:-0}" ;;
@@ -205,6 +207,20 @@ class Modes(ParseCase):
         rows = self.results()
         self.assertEqual((rows[1]["status"], rows[2]["status"]), ("time-limit", "not-started"))
 
+    def test_time_limit_outside_bitbake_runs(self):
+        for hang in ("checkout", "dump", "environment"):
+            start = time.monotonic()
+            self.assertEqual(self.run_parse("unbuildable", WORLD, "default,desktop", STUB_HANG=hang,
+                                            BUILD_DEADLINE=str(int(time.time()) + 3)), 1, self.output)
+            self.assertLess(time.monotonic() - start, 20)
+            rows = self.results()
+            self.assertEqual((rows[1]["status"], rows[2]["status"]),
+                             ("time-limit", "not-started"), hang)
+
+    def test_a_deadline_that_is_not_met(self):
+        self.assertEqual(self.run_parse("unbuildable", WORLD, "desktop",
+                                        BUILD_DEADLINE=str(int(time.time()) + 600)), 0, self.output)
+
     def test_only_its_own_server_is_stopped(self):
         # The arguments of bitbake's server process name its lock file.
         code = "import time; time.sleep(60)"
@@ -303,9 +319,33 @@ class Files(unittest.TestCase):
                 (env, "env:\n  X: ${{ secrets.CI_BUCKET }}\n  CROPS_IMAGE:"),
                 (env, "env:\n  X: ${{ toJSON(Secrets) }}\n  CROPS_IMAGE:"),
                 (env, "env:\n  X: ${{ github.token }}\n  CROPS_IMAGE:"),
-                (env, "env:\n  X: ${{ github['token'] }}\n  CROPS_IMAGE:"),
+                *((env, "env:\n  X: ${{ %s }}\n  CROPS_IMAGE:" % use) for use in (
+                    "github['token']", "GitHub.Token", "github . token", "github [ 'token' ]",
+                    "toJSON(github)", "tojson( GITHUB )", "github.*", "github",
+                    "github.sha || toJSON(github)", "env.GITHUB_TOKEN",
+                    "github[format('to{0}', 'ken')]")),
+                ("          rc=0\n", "          # ${{ toJSON(github) }}\n          rc=0\n"),
                 ("runs-on: ouroboros-spot", "runs-on: ${{ inputs.target }}")):
             self.assertEqual(self.guard(change), 1, change)
+
+    def test_context_names_and_variables_are_allowed(self):
+        env = "env:\n  CROPS_IMAGE:"
+        for use in ("${{ github.sha }}", "${{ github.event_name }}", "$GITHUB_SHA"):
+            self.assertEqual(self.guard((env, "env:\n  X: %s\n  CROPS_IMAGE:" % use)), 0, use)
+
+    def test_the_parse_step_needs_time_left(self):
+        with open(os.path.join(REPO, ".github/workflows/parse.yml")) as file:
+            step = re.search(r"      - name: Parse\n        run: \|\n((?:          .*\n)+)", file.read())
+        script = step.group(1).replace("\n          ", "\n").strip()
+        for age in (4680, 9000):
+            done = subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", script], stdout=subprocess.PIPE, text=True,
+                env={"PATH": os.environ["PATH"], "GITHUB_WORKSPACE": "/nonexistent",
+                     "JOB_STARTED": str(int(time.time()) - age),
+                     "PARSE_LIMIT_SECONDS": "4200", "PARSE_HARD_SECONDS": "4680"})
+            self.assertEqual(done.returncode, 2)
+            self.assertIn("The time limit passed before the parse started", done.stdout)
+            self.assertNotIn("stop-commands", done.stdout)
 
     def test_same_variant_limit(self):
         with open(os.path.join(HERE, "parse.sh")) as file:

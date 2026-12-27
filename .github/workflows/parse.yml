@@ -120,6 +120,11 @@ jobs:
         run: |
           export BUILD_DEADLINE=$((JOB_STARTED + PARSE_LIMIT_SECONDS))
           left=$((JOB_STARTED + PARSE_HARD_SECONDS - $(date +%s)))
+          # timeout takes 0 as no limit.
+          if [ "$left" -le 0 ]; then
+            echo "::error::The time limit passed before the parse started."
+            exit 2
+          fi
           # The output is untrusted: the runner must not act on workflow
           # commands in it. The container never gets the token.
           read -r token < /proc/sys/kernel/random/uuid

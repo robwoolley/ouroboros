@@ -27,8 +27,8 @@
 #      would not see them.
 #   e. no flow-style mapping that hides a `uses:` key, e.g. `- {uses: x@main}`
 #   f. self-hosted runner labels (ouroboros-spot, ouroboros-ondemand; D26): a
-#      file other than dry-run.yml, runner-check.yml, build.yml and
-#      cache-seed.yml (comments included) may not contain either label, and every runs-on: value in it must be a
+#      file other than dry-run.yml, runner-check.yml, build.yml, cache-seed.yml,
+#      sync-pr.yml and parse.yml (comments included) may not contain either label, and every runs-on: value in it must be a
 #      literal hosted label (ubuntu-*, ubuntu-latest, macos-*, windows-*: no
 #      expression, list or self-hosted). Line-based: a guard against
 #      accidents, not an access control (D26). In DIR/runner-check.yml,
@@ -44,7 +44,9 @@
 #      Matching is by path, so a composite action named dry-run.yml is not exempt.
 #   g. DIR/parse.yml, which runs from any branch, uses no credentials (D57): no
 #      line but a comment may mention id-token, secrets, github.token,
-#      aws-actions or the cache-build action, in any case. Every permissions:
+#      aws-actions or the cache-build action, in any case, or use the github
+#      context other than as github.<name>: toJSON(github) and github[...]
+#      hold the token too. Every permissions:
 #      key must be a plain block that holds "contents: read" and nothing else,
 #      and there must be one at the top level.
 #
@@ -233,18 +235,18 @@ check_labels() {
     }
     mode == "other" {
       if (has_label)
-        err(FNR, "self-hosted runner label outside dry-run.yml, runner-check.yml, build.yml and cache-seed.yml (D26)")
+        err(FNR, "self-hosted runner label in a file that may not use one: see (f) in check-workflows.sh (D26)")
       if (!comment && line ~ /^ *(- )?runs-on:/) {
         v = line; sub(/^ *(- )?runs-on:[ ]*/, "", v); sub(/[ ]+#.*$/, "", v)
         gsub(/^["\047]|["\047]$/, "", v)
         if (v !~ /^(ubuntu-[0-9.]+|ubuntu-latest|macos-[a-z0-9.-]+|windows-[a-z0-9.-]+)$/)
-          err(FNR, "runs-on: must be a literal GitHub-hosted label (ubuntu-*, macos-*, windows-*); no expression, list, self-hosted or ouroboros- label outside dry-run.yml, runner-check.yml, build.yml and cache-seed.yml (D26)")
+          err(FNR, "runs-on: must be a literal GitHub-hosted label (ubuntu-*, macos-*, windows-*); no expression, list, self-hosted or ouroboros- label in this file: see (f) in check-workflows.sh (D26)")
       }
       next
     }
     comment || blank { next }
 
-    # on: block of runner-check.yml, build.yml and cache-seed.yml
+    # on: block of the dispatch-only files
     mode == "dispatch-only" && line ~ /^on:/ {
       seen_on = 1
       if (line !~ /^on:[ ]*(workflow_dispatch)?[ ]*(#.*)?$/)
@@ -313,9 +315,16 @@ check_no_credentials() {
       bad = 1
     }
     { sub(/\r$/, ""); match($0, /^ */); ind = RLENGTH }
-    /^[[:space:]]*(#|$)/ { next }
-    tolower($0) ~ /id-token|secrets|github[^a-z]+token|github_token|aws-actions|cache-build/ {
-      err(FNR, "parse.yml must use no credentials (D57)")
+    # GitHub expands an expression in a "#" line of a run: block too.
+    /^[[:space:]]*(#|$)/ && !index($0, "${{") { next }
+    {
+      text = tolower($0)
+      if (text ~ /id-token|secrets|github\.token([^a-z0-9_-]|$)|github_token|aws-actions|cache-build/)
+        err(FNR, "parse.yml must use no credentials (D57)")
+      # What is left after github.<name> and the GITHUB_* variables.
+      gsub(/github(\.[a-z_]|_)[a-z0-9_-]*/, "", text)
+      if (text ~ /github/)
+        err(FNR, "parse.yml may use the github context only as github.<name>: the whole of it holds the token (D57)")
     }
     in_perm && ind > perm_ind {
       if ($0 !~ /^ *contents: read[ ]*(#.*)?$/) err(FNR, "parse.yml may only have contents: read (D57)")
