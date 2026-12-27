@@ -306,6 +306,7 @@ class Files(unittest.TestCase):
     def test_workflow_rules(self):
         self.assertEqual(self.guard(), 0)
         self.assertEqual(self.guard(name="other.yml"), 1)
+        self.assertEqual(self.guard(("permissions:\n", "permissions:\n# ${{ x }}\n")), 0)
         perm, job = "permissions:\n  contents: read\n", "    needs: check\n"
         env = "env:\n  CROPS_IMAGE:"
         for change in (
@@ -313,6 +314,10 @@ class Files(unittest.TestCase):
                 (perm, ""), (perm, "permissions: write-all\n"), (perm, "permissions: {}\n"),
                 (perm, perm + "  id-token: write\n"), (perm, perm + "  actions: read\n"),
                 (perm, "permissions:\n  contents: write\n"),
+                (perm, perm + "# ${{ x }}\n  packages: write\n"),
+                (perm, "permissions:\n# ${{ x }}\n  contents: write\n"),
+                # Only the rule on expressions in run: sees this one.
+                ("          rc=0\n", "          # ${{ inputs.target }}\n          rc=0\n"),
                 (job, job + "    permissions:\n      id-token: write\n"),
                 (job, job + "    permissions:\n      packages: read\n"),
                 (job, job + "    secrets: inherit\n"),
