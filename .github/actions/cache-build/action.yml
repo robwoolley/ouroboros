@@ -397,6 +397,7 @@ runs:
           build/ci-logs/manifest-names.tsv \
           build/ci-logs/sstate-archives.txt \
           build/ci-logs/regenerate.log \
+          build/ci-logs/regenerate-failure.log \
           build/ci-logs/regenerate.tsv \
           build/ci-logs/regenerated-unavailable.inc
 

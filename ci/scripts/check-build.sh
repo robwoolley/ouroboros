@@ -39,6 +39,13 @@ case "$1" in
         [ -z "${STUB_ROS:-}" ] || { cd "$STUB_ROS" && KAS_REPO_NAME=ros sh -c "$3"; } ;;
     shell)
         case "$4" in *ros-regenerate-skip-files.sh*) exec bash -c "$4" ;; esac
+        # The check before the build's bitbake, after what kas's checkout might undo.
+        case "$4" in
+            *regen-check*)
+                [ -z "${STUB_UNDO:-}" ] || git -C "$STUB_ROS" checkout -q HEAD -- "$STUB_UNDO" || exit 1
+                [ -z "${STUB_LOSE:-}" ] || rm -f -- "$STUB_ROS/$STUB_LOSE"
+                bash -c "${4%%|| exit 2;*}" || exit 2 ;;
+        esac
         sleep "${STUB_BUILD_SECONDS:-0}"
         case "$4" in
             *--runall=fetch*) rc="${STUB_FETCH_RC:-0}"; hit="${STUB_FETCH_LIMIT:-}" ;;
@@ -142,12 +149,21 @@ DEFAULT_KEEP='openembedded-core/meta|/meta-ros/'
 root="$(cd "$(dirname "$0")/.." && pwd)"
 printf '%s\n' "$@" > "$STUB_ARGS"
 [ -f "$root/.ci-regen/generate-world-skips.py" ]
+w="$(mktemp -d "${TMPDIR:-/tmp}/ros-skip-files.XXXXXX")"
+{
+    echo 'ERROR: first thing wrong'
+    head -c 200000 /dev/zero | tr '\0' x
+    echo
+    echo 'last line of the parse'
+} > "$w/parse.log"
+ln -s /etc/hostname "$w/dump-full.log"
 sleep "${STUB_REGEN_SLEEP:-0}"
 [ -z "${STUB_REGEN_RC:-}" ] || exit "$STUB_REGEN_RC"
 f="$root/meta-ros2-lyrical/conf/ros-distro/include/lyrical/generated/ros-distro-recipe-unavailable.inc"
 mkdir -p "${f%/*}"
 printf 'ROS_WORLD_SKIP_GROUPS += "unavailable"\nSKIP_RECIPE[a] .= "x"\nSKIP_RECIPE[b] .= "y"\n' > "$f"
 git -C "$root" rm -q -- meta-ros2-lyrical/recipes-bbappends/gone/gone_1.0.bbappend
+rm -rf -- "$w"
 FAKE
 echo generator > "$ros/scripts/generate-world-skips.py"
 echo old > "$ros/$inc"
@@ -184,11 +200,25 @@ check "and which bbappend went" has_row removed "$append"
 check "the file is kept for the artifact" grep -q 'SKIP_RECIPE\[a\]' "$work/build/ci-logs/regenerated-unavailable.inc"
 check "no copy of the scripts is left in the layer" test ! -e "$ros/.ci-regen"
 check "then bitbake runs" logged 'spot-stop zlib-native$'
+check "after a check of what was regenerated" logged 'regen-check.*|| exit 2;.*bb-limit.sh'
+failure="$work/build/ci-logs/regenerate-failure.log"
+check "no failure log after success" test ! -e "$failure"
+check "the script's temporary files are gone" test ! -e "$work/build/ci-regen-tmp"
+check "the old list coming back is 2" sync 2 STUB_LOSE="$inc"
+check "it names the file" grep -q "not as they were left: $inc" "$tmp/out"
+check "a removed bbappend coming back is 2" sync 2 STUB_UNDO="$append"
+check "it says so" grep -q "$append is back" "$tmp/out"
+kept() { # what regenerate-failure.log must hold, and no more
+    grep -q -x -F 'ERROR: first thing wrong' "$failure" && grep -q -x -F 'last line of the parse' "$failure" &&
+        (($(wc -c < "$failure") < 140000)) && ! grep -q 'dump-full' "$failure"
+}
 check "a failed regeneration is 2" sync 2 STUB_REGEN_RC=1
+check "the script's logs are kept, bounded, with no link followed" kept
 check "and bitbake does not run" not_logged 'bb-limit.sh'
 check "nothing from an earlier run is left" test ! -e "$regen_tsv"
 check "a regeneration that takes too long is 2" sync 2 STUB_REGEN_SLEEP=20 REGEN_LIMIT_SECONDS=1
 check "it says so" grep -q 'did not finish in 1 s' "$tmp/out"
+check "and the script's logs are kept after a timeout" kept
 check "it is cut at the build's deadline too" sync 2 STUB_REGEN_SLEEP=20 BUILD_DEADLINE="$(($(date +%s) + 3))"
 mkdir -p "$work/ci-spot" && : > "$work/ci-spot/interrupted"
 check "after a Spot notice it is not started" sync 1

@@ -127,6 +127,7 @@ jobs:
             echo "### Sync PR ros/meta-ros#$PR_NUMBER"
             echo
             echo "- Commit built: \`$META_ROS_REF\` (the PR's own head, not a merge with wrynose)"
+            echo "- On top of it (D58): a regenerated skip list, and bbappends with no recipe removed (listed below)"
             echo "- Compared with the ros commit of our lock: $AHEAD ahead, $BEHIND behind"
             echo "- Cache: read only"
           } >> "$GITHUB_STEP_SUMMARY"
