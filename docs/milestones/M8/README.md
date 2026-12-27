@@ -39,7 +39,7 @@ except `parse.yml` runs (T8.9) up to $5 a month in total (D57).
 ## Decisions
 
 D46 to D54 were accepted on 2026-12-24, D55 on 2026-12-25, D56 and D57 on
-2026-12-26.
+2026-12-26, D58 on 2026-12-27.
 
 ## Tasks
 
