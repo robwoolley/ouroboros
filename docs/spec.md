@@ -166,6 +166,7 @@ ouroboros/
   .github/workflows/checks.yml         secret scan + lint, every push and PR
   .github/workflows/container.yml      build the CROPS-derived image (weekly)
   .github/workflows/dry-run.yml        M1: kas checkout + bitbake --dry-run
+  .github/workflows/parse.yml          parse checks on a Spot runner, by hand (T8.9, D57)
   .github/workflows/build.yml          M4: skeleton; M5: real build (writes only when trusted)
   .github/workflows/cache-seed.yml     cache seed (writes); dispatch only until a schedule is added
   .github/workflows/sync-pr.yml        M8: build a superflore sync PR, read only; dispatch only (D52)
@@ -188,7 +189,7 @@ ouroboros/
   ci/scripts/check-cache-sync.py       their offline tests (M4)
   ci/scripts/build.sh                  the build, inside the container (M4)
   ci/scripts/check-build.sh            offline tests of the build path (M4)
-  ci/scripts/crops-run.sh  dry-run.sh  bb-limit.sh  spot-watch.sh  spot-guard.sh
+  ci/scripts/crops-run.sh  dry-run.sh  parse.sh  bb-limit.sh  spot-watch.sh  spot-guard.sh
   ci/scripts/bb-limit.sh               stops bitbake cleanly at a deadline (M5)
   ci/scripts/write-manifest.sh         records the sstate a build used (M5)
   ci/scripts/write-manifest.py         its helper (M5)
@@ -323,7 +324,7 @@ definitions are in `.claude/agents/`.
 | --- | --- | --- | --- |
 | Orchestrator (main session) | A0 | `docs/spec.md`, `docs/decisions.md`, `docs/status.json`, milestone READMEs, `CLAUDE.md` | M0 |
 | `container-build` | A3, A4 | `ci/container/`, `ci/kas/`, `ci/layers/` | M1 |
-| `workflows` | A6 | `.github/workflows/`, `ci/scripts/crops-run.sh`, `ci/scripts/dry-run.sh`, `ci/scripts/build.sh`, `ci/scripts/cache-sync.sh` (M4), `.github/actions/`, `ci/scripts/bb-limit.sh` (M5) | M1 |
+| `workflows` | A6 | `.github/workflows/`, `ci/scripts/crops-run.sh`, `ci/scripts/dry-run.sh`, `ci/scripts/parse.sh` (M8), `ci/scripts/build.sh`, `ci/scripts/cache-sync.sh` (M4), `.github/actions/`, `ci/scripts/bb-limit.sh` (M5) | M1 |
 | `infra` | A1, A2, A5 | `infra/`, `scripts/aws/` | M0 |
 | `spot-resilience` | A8 | `ci/scripts/spot-watch.sh` and its test | M6 |
 | `cache-ops` | A7 | `ci/scripts/write-manifest.sh` with `.py` and its test, `ci/scripts/sstate-prune.py`, `.github/workflows/sstate-prune.yml` | M5 (manifest), M7 |
@@ -445,7 +446,7 @@ Production changes go through Rob.
 - Cost Anomaly Detection with a daily e-mail for anomalies of $10 or more (M0)
 - Everything in one region; no cross-region replication or transfer
 - Runner pools capped with `runners_maximum_count`: 2 Spot, 1 on-demand to start
-- Job `timeout-minutes`: 90 for the dry run, 240 for `build.yml` (480 with the desktop profile, D56; `ros-image-core`,
+- Job `timeout-minutes`: 90 for the dry run and `parse.yml`, 240 for `build.yml` (480 with the desktop profile, D56; `ros-image-core`,
   M5), 480 for seed builds
 - A maximum instance lifetime for hung or accidental jobs (a root-owned host watchdog and `terminate` on shutdown; a malicious workflow could disable it, so the bound against that is sole write access and the running-hours alarm, D26), because a job's own timeout is set by the workflow file and the caps alone do not bound spend (2 Spot plus 1 on-demand running all month would cost about $1,000)
 - No NAT gateway; S3 traffic only through the gateway endpoint
