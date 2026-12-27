@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-26",
+  "updated": "2026-12-27",
   "current_milestone": "M7",
   "milestones": [
     {"id": "M0", "title": "Workspace and guardrails", "status": "done",
@@ -84,7 +84,7 @@
        {"id": "T8.6", "title": "Upstream contributions", "status": "todo"},
        {"id": "T8.7", "title": "Verify M8", "status": "todo"},
        {"id": "T8.8", "title": "A wider Spot pool", "status": "done"},
-       {"id": "T8.9", "title": "Parse checks on the Spot runners", "status": "in_progress"}
+       {"id": "T8.9", "title": "Parse checks on the Spot runners", "status": "done"}
      ]}
   ],
   "tests": {
