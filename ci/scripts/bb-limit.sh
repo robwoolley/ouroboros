@@ -16,6 +16,8 @@
 # ones and exits. After the grace a second SIGINT makes it stop the running
 # tasks too. A flag that arrives while the deadline's grace is running cuts that
 # grace to spot-grace. With the flag already up, bitbake is not started (exit 1).
+# parse.sh uses the flag to stop bitbake once it has its answer; it sets
+# BB_LIMIT_FLAG_TEXT, the words the messages use for the flag.
 #
 # The forced stop only sends SIGTERM to the tasks and waits for them without a
 # limit, so a task that ignores it hangs bitbake. After 5 more seconds a third
@@ -28,6 +30,7 @@
 set -u
 
 usage="usage: bb-limit.sh <deadline> <grace> <limit-mark> <spot-flag> <spot-grace> <spot-mark> <bitbake args...>"
+flag_text="${BB_LIMIT_FLAG_TEXT:-Spot interruption}"
 [ $# -ge 7 ] || { echo "bb-limit: $usage" >&2; exit 2; }
 deadline="$1"
 grace="$2"
@@ -41,7 +44,7 @@ shift 6
 
 if [ -e "$spot_flag" ]; then
     : > "$spot_mark"
-    echo "bb-limit: Spot interruption; bitbake was not started"
+    echo "bb-limit: $flag_text; bitbake was not started"
     exit 1
 fi
 
@@ -62,7 +65,7 @@ alive() { kill -0 "$$" 2>/dev/null; }
     done
     if [ "$why" = spot ]; then
         : > "$spot_mark"
-        echo "bb-limit: Spot interruption; bitbake starts no more tasks"
+        echo "bb-limit: $flag_text; bitbake starts no more tasks"
         grace="$spot_grace"
     else
         : > "$limit_mark"
@@ -75,7 +78,7 @@ alive() { kill -0 "$$" 2>/dev/null; }
         if [ "$why" = limit ] && [ -e "$spot_flag" ]; then
             why=spot
             : > "$spot_mark"
-            echo "bb-limit: Spot interruption while waiting for running tasks"
+            echo "bb-limit: $flag_text while waiting for running tasks"
             soon=$(($(date +%s) + spot_grace))
             [ "$soon" -ge "$end" ] || { end="$soon"; grace="$spot_grace"; }
         fi

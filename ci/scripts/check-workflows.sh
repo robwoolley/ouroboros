@@ -39,8 +39,14 @@
 #      pull_request, so those stay hosted), and every other line that names a
 #      label must be an entry of the `options:` list or mention `inputs.runner`.
 #      DIR/sync-pr.yml follows the same rules, but may also run a job on
-#      ubuntu-24.04 (its poll job; T8.4).
+#      ubuntu-24.04 (its poll job; T8.4). So does DIR/parse.yml (its check job;
+#      T8.9).
 #      Matching is by path, so a composite action named dry-run.yml is not exempt.
+#   g. DIR/parse.yml, which runs from any branch, uses no credentials (D57): no
+#      line but a comment may mention id-token, secrets, github.token,
+#      aws-actions or the cache-build action, in any case. Every permissions:
+#      key must be a plain block that holds "contents: read" and nothing else,
+#      and there must be one at the top level.
 #
 # Remaining limits: this is a line-based awk scan, not a YAML parser. It
 # relies on yamllint (braces: forbid non-empty, indentation, quoting) to keep
@@ -209,7 +215,7 @@ check_labels() {
   [[ "$f" == "$dir/dry-run.yml" ]] && mode=dry-run
   case "$f" in
     "$dir/runner-check.yml" | "$dir/build.yml" | "$dir/cache-seed.yml") mode=dispatch-only ;;
-    "$dir/sync-pr.yml") mode=dispatch-only hosted_ok=1 ;;
+    "$dir/sync-pr.yml" | "$dir/parse.yml") mode=dispatch-only hosted_ok=1 ;;
   esac
   awk -v mode="$mode" -v hosted_ok="$hosted_ok" -v label_re="$label_re" -v base="${f##*/}" '
     function err(line, msg) {
@@ -299,10 +305,42 @@ check_labels() {
   ' "$f"
 }
 
+# (g) no credentials in parse.yml. Line-based too.
+check_no_credentials() {
+  awk '
+    function err(line, msg) {
+      printf "::error file=%s,line=%d::%s\n", FILENAME, line, msg
+      bad = 1
+    }
+    { sub(/\r$/, ""); match($0, /^ */); ind = RLENGTH }
+    /^[[:space:]]*(#|$)/ { next }
+    tolower($0) ~ /id-token|secrets|github[^a-z]+token|github_token|aws-actions|cache-build/ {
+      err(FNR, "parse.yml must use no credentials (D57)")
+    }
+    in_perm && ind > perm_ind {
+      if ($0 !~ /^ *contents: read[ ]*(#.*)?$/) err(FNR, "parse.yml may only have contents: read (D57)")
+      next
+    }
+    { in_perm = 0 }
+    /permissions/ {
+      if ($0 !~ /^ *permissions:[ ]*(#.*)?$/) err(FNR, "permissions: in parse.yml must be a plain block (D57)")
+      if (ind == 0) top = 1
+      in_perm = 1; perm_ind = ind
+    }
+    END {
+      if (!top) err(1, "parse.yml needs a top-level permissions: block (D57)")
+      exit bad
+    }
+  ' "$1"
+}
+
 rc=0
 for f in "${files[@]}"; do
   scan "$f" || rc=1
   check_labels "$f" || rc=1
+  if [[ "$f" == "$dir/parse.yml" ]]; then
+    check_no_credentials "$f" || rc=1
+  fi
 done
 
 if ((rc)); then
