@@ -175,7 +175,8 @@ def cache_row(v):
     if wanted and missed and int(missed) <= int(wanted):
         available = str(int(wanted) - int(missed))
         if int(wanted):
-            share = "%.1f" % (100 * int(available) / int(wanted))
+            # Truncated, so that anything short of complete never reads 100.
+            share = "%.1f" % (int(available) * 1000 // int(wanted) / 10)
     return [name, cache, wanted or "-", available, missed or "-", share] + [
         v.get(k, "-") for k in ("local", "mirrors", "current")]
 
