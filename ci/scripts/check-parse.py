@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Offline tests of parse.sh, parse-results.py, the parse fragments and the
-rules check-workflows.sh has for parse.yml. kas and bitbake are stand-ins that
-print what the real ones printed in T8.5; the real bb-limit.sh runs."""
+"""Offline tests of parse.sh, parse-results.py, the parse fragments, the restore
+step of parse.yml and the rules check-workflows.sh has for that file. kas,
+bitbake and cache-sync.sh are stand-ins, the first two printing what the real
+ones printed in T8.5; the real bb-limit.sh runs."""
 
 import os
 import re
@@ -61,6 +62,17 @@ case " $* " in
             exit 1
         fi
         [ -z "${STUB_CRASH:-}" ] || exit 1
+        case "$STUB_CONFIG" in
+            *mirrors.yml*)
+                echo "$CI_MIRROR_DIR $(cat cache/hashserv.db) $(ls cache | tr '\n' ' ')" >> "$STUB/cache.log"
+                echo changed > cache/hashserv.db
+                : > cache/bb_unihashes.dat
+                [ -z "${STUB_NO_UNINATIVE:-}" ] || echo 'WARNING: Disabling uninative as unable to fetch uninative tarball'
+                echo "Initialising tasks...Sstate summary: ${STUB_SUMMARY:-Wanted 8642 Local 0 Mirrors 8641 Missed 1 Current 0 (99% match, 0% complete)}"
+                trap 'exit 1' INT
+                for _ in $(seq 300); do sleep 0.1; done
+                exit 0 ;;
+        esac
         echo "NOTE: Runtime target 'bad' is unbuildable, removing..."
         echo "NOTE: Runtime target 'bad-dev' is unbuildable, removing..."
         echo "Initialising tasks...Sstate summary: Wanted 20314 Local 0 Mirrors 0 Missed 20314 Current 0 (0% match)"
@@ -123,7 +135,7 @@ class Arguments(ParseCase):
 
     def test_refused(self):
         good = ("resolve", WORLD, "desktop")
-        bad = [(m,) + good[1:] for m in ("", "build", "resolve\nx", "cache-count")]
+        bad = [(m,) + good[1:] for m in ("", "build", "resolve\nx", "cache", "cache-count\n")]
         bad += [(good[0], t, good[2]) for t in (
             "", "-c", "a b", "a;id", "$(id)", "a:do_fetch", "../a", "a/b", "a\nb", "a" * 101)]
         bad += [good[:2] + (v,) for v in (
@@ -236,6 +248,98 @@ class Modes(ParseCase):
                 server.wait()
 
 
+class CacheCount(ParseCase):
+    def restored(self, *profiles):
+        for profile in profiles:
+            os.makedirs(os.path.join(self.work, "ci-mirror", profile, "sstate"))
+            os.makedirs(os.path.join(self.work, "ci-hashdb", profile))
+            with open(os.path.join(self.work, "ci-hashdb", profile, "hashserv.db"), "w") as file:
+                file.write("saved-" + profile)
+
+    def test_counts_each_profile_against_its_own_cache(self):
+        self.restored("default", "desktop")
+        self.assertEqual(self.run_parse("cache-count", "desktop-full",
+                                        "desktop,default,desktop+world-skip"), 0, self.output)
+        rows = self.results()
+        for row in rows.values():
+            self.assertEqual([row[k] for k in ("status", "wanted", "local", "mirrors", "missed", "current")],
+                             ["ok", "8642", "0", "8641", "1", "0"])
+        # A fresh copy of the saved database each time, and no unihashes left over.
+        mirror = self.work + "/ci-mirror/"
+        self.assertEqual(self.read("cache.log").splitlines(), [
+            mirror + "desktop saved-desktop hashserv.db ",
+            mirror + "default saved-default hashserv.db ",
+            mirror + "desktop saved-desktop hashserv.db "])
+        with open(os.path.join(self.work, "ci-hashdb/desktop/hashserv.db")) as file:
+            self.assertEqual(file.read(), "saved-desktop")
+        kas = self.read("kas.log")
+        base = ("lyrical-wrynose-qemux86-64.yml:ouroboros/ci/kas/mirrors.yml:"
+                "ouroboros/ci/kas/mirror-cdn.yml")
+        self.assertIn(base + ":ouroboros/ci/kas/desktop.yml", kas)
+        self.assertNotIn("cache-write", kas)
+        self.assertIn("-n desktop-full", self.read("bitbake.log"))
+
+    def test_without_a_restored_cache(self):
+        self.restored("default")
+        self.assertEqual(self.run_parse("cache-count", "zlib", "desktop"), 2, self.output)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "kas.log")))
+
+    def test_no_figures(self):
+        self.restored("default")
+        for env in ({"STUB_NO_UNINATIVE": "1"}, {"STUB_SUMMARY": "Wanted 5 Local 0"}):
+            self.assertEqual(self.run_parse("cache-count", "zlib", "default", **env), 1, self.output)
+            row = self.results()[1]
+            self.assertEqual(row["status"], "bitbake-failed")
+            self.assertNotIn("missed", row)
+
+
+class RestoreStep(unittest.TestCase):
+    """The "Restore the caches" step of parse.yml, with a stand-in cache-sync.sh."""
+
+    def run_step(self, variants, ref="refs/heads/main", age=0, **env):
+        with open(os.path.join(REPO, ".github/workflows/parse.yml")) as file:
+            step = re.search(r"      - name: Restore the caches\n(?:(?!      - ).*\n)*?"
+                             r"        run: \|\n((?:          .*\n)+)", file.read())
+        script = step.group(1).replace("\n          ", "\n").strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = os.path.join(tmp, "workspace/ouroboros/ci/scripts")
+            os.makedirs(scripts)
+            os.makedirs(os.path.join(tmp, "work"))
+            path = os.path.join(scripts, "cache-sync.sh")
+            with open(path, "w") as file:
+                file.write('#!/bin/bash\necho "$1 $CI_PROFILE $CI_MIRROR_DIR" >> "$LOG"\n'
+                           '[ "$1" != "${FAIL:-}" ] || exit 1\n'
+                           '[ "$1" != hashserv-restore ] || [ "$CI_PROFILE" = "${NO_DB:-}" ] ||\n'
+                           '    { mkdir -p "${CI_HASHSERV_DB%/*}" && : > "$CI_HASHSERV_DB"; }\n')
+            os.chmod(path, 0o755)
+            done = subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", script], stdout=subprocess.PIPE, text=True,
+                timeout=60, env={
+                    "PATH": os.environ["PATH"], "GITHUB_WORKSPACE": tmp + "/workspace",
+                    "WORKDIR": tmp + "/work", "RUNNER_TEMP": tmp, "GITHUB_REF": ref,
+                    "CI_REGION": "xx-test-1", "PARSE_VARIANTS": variants,
+                    "JOB_STARTED": str(int(time.time()) - age), "PARSE_LIMIT_SECONDS": "4200",
+                    "LOG": tmp + "/calls", **env})
+            calls = []
+            if os.path.exists(tmp + "/calls"):
+                with open(tmp + "/calls") as file:
+                    calls = [line.replace(tmp + "/work/", "").split() for line in file]
+            return done.returncode, calls
+
+    def test_one_restore_for_each_profile(self):
+        both = [["pull", "default", "ci-mirror/default"], ["hashserv-restore", "default", "ci-mirror/default"],
+                ["pull", "desktop", "ci-mirror/desktop"], ["hashserv-restore", "desktop", "ci-mirror/desktop"]]
+        self.assertEqual(self.run_step("desktop+world-skip,default,desktop"), (0, both))
+        self.assertEqual(self.run_step("desktop"), (0, both[2:]))
+        self.assertEqual(self.run_step("default+world-skip"), (0, both[:2]))
+
+    def test_failures(self):
+        self.assertEqual(self.run_step("desktop", ref="refs/heads/other"), (2, []))
+        self.assertEqual(self.run_step("desktop", age=4200), (2, []))
+        for env in ({"FAIL": "pull"}, {"FAIL": "hashserv-restore"}, {"NO_DB": "desktop"}):
+            self.assertEqual(self.run_step("desktop", **env)[0], 2, env)
+
+
 class Summary(unittest.TestCase):
     def render(self, results, **files):
         with tempfile.TemporaryDirectory() as tmp:
@@ -250,6 +354,14 @@ class Summary(unittest.TestCase):
                            "1\tsstate-tasks\t20312\n1\tstatus\tok\n")
         self.assertIn("| desktop+world-skip | ok | 1562 | - | - | 20312 | - | - |", text)
         self.assertNotIn("compared", text)
+        self.assertNotIn("not shown", text)
+
+    def test_cache_figures(self):
+        text = self.render("1\tvariant\tdesktop\n1\tstatus\tok\n1\twanted\t8642\n1\tlocal\t0\n"
+                           "1\tmirrors\t8641\n1\tmissed\t1\n1\tcurrent\t0\n"
+                           "2\tvariant\tdefault\n2\tstatus\tok\n2\twanted\t4\n2\tmissed\t9\n")
+        self.assertIn("| desktop | wrynose-desktop | 8642 | 8641 | 1 | 100.0 | 0 | 8641 | 0 |", text)
+        self.assertIn("| default | wrynose | 4 | - | 9 | - | - | - | - |", text)
         self.assertNotIn("not shown", text)
 
     def test_hostile_lines(self):
@@ -333,6 +445,51 @@ class Files(unittest.TestCase):
                 ("runs-on: ouroboros-spot", "runs-on: ${{ inputs.target }}")):
             self.assertEqual(self.guard(change), 1, change)
 
+    def test_the_count_jobs_exception_does_not_widen(self):
+        main = " && github.ref == 'refs/heads/main'"
+        cond = ("    if: github.repository == 'robwoolley/ouroboros'" + main +
+                " && inputs.mode == 'cache-count'\n")
+        read = "          AWS_ROLE_READ: ${{ secrets.AWS_ROLE_READ }}\n"
+        bucket = "          CI_BUCKET: ${{ secrets.CI_BUCKET }}\n"
+        token = "      id-token: write\n"
+        step = "      - name: Restore the caches\n"
+        count = "  count:\n"
+        for change in (
+                # Another job: renamed, the parse job, the check job, a new one.
+                (count, "  counter:\n"),
+                ("    needs: check\n", "    needs: check\n    permissions:\n      contents: read\n" + token),
+                ("      - name: Check the inputs\n", step + "        env:\n" + read +
+                 "        run: 'true'\n      - name: Check the inputs\n"),
+                (count, "  other:\n    runs-on: ouroboros-spot\n    steps:\n" + step +
+                 "        env:\n" + bucket + "        run: 'true'\n" + count),
+                # Another secret, the write or prune role, another name for one.
+                (read, read + "          OTHER: ${{ secrets.OTHER }}\n"),
+                (read, "          AWS_ROLE_WRITE: ${{ secrets.AWS_ROLE_WRITE }}\n"),
+                (read, "          AWS_ROLE_READ: ${{ secrets.AWS_ROLE_WRITE }}\n"),
+                (read, "          AWS_ROLE_READ: ${{ secrets.AWS_ROLE_PRUNE }}\n"),
+                (bucket, "          X: ${{ secrets.CI_BUCKET }}\n"),
+                (read, read + read),
+                # The secrets somewhere else in the job.
+                (step, "      - name: Something else\n"),
+                ("      - *upload\n", "      - *upload\n      - name: x\n        env:\n" + read +
+                 "        run: 'true'\n"),
+                (cond, cond + "    env:\n      CI_BUCKET: ${{ secrets.CI_BUCKET }}\n"),
+                # The main condition.
+                (cond, ""), (cond, cond.replace(main, "")),
+                (cond, cond.replace("\n", " || true\n")),
+                (cond, cond.replace("refs/heads/main", "refs/heads/dev")),
+                (cond, cond + "    if: always()\n"),
+                # More than the read role needs, and ways around the block.
+                (token, token + "      contents: write\n"),
+                (token, token + "      packages: read\n"),
+                (token, "      id-token: write # and\n      actions: write\n"),
+                (step, "      - &restore\n        name: Restore the caches\n"),
+                (step, step.replace("caches\n", "caches\n        uses: actions/cache@" + "a" * 40 + "\n")),
+                ("      - *upload\n", "      - *upload\n      - uses: aws-actions/configure-aws-credentials@"
+                 + "a" * 40 + "\n"),
+                (count, "  count: &count\n")):
+            self.assertEqual(self.guard(change), 1, change)
+
     def test_context_names_and_variables_are_allowed(self):
         env = "env:\n  CROPS_IMAGE:"
         for use in ("${{ github.sha }}", "${{ github.event_name }}", "$GITHUB_SHA"):
@@ -340,7 +497,7 @@ class Files(unittest.TestCase):
 
     def test_the_parse_step_needs_time_left(self):
         with open(os.path.join(REPO, ".github/workflows/parse.yml")) as file:
-            step = re.search(r"      - name: Parse\n        run: \|\n((?:          .*\n)+)", file.read())
+            step = re.search(r"        name: Parse\n        run: \|\n((?:          .*\n)+)", file.read())
         script = step.group(1).replace("\n          ", "\n").strip()
         for age in (4680, 9000):
             done = subprocess.run(

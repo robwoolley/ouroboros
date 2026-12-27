@@ -1020,6 +1020,10 @@ def cmd_pull():
     want_sstate = os.environ.get("CACHE_PULL_SSTATE") or "1"
     if want_sstate not in ("0", "1"):
         raise Fatal("CACHE_PULL_SSTATE must be 0 or 1", 2)
+    # 0 leaves downloads/ empty, for a count that fetches no sources (T8.9).
+    want_downloads = os.environ.get("CACHE_PULL_DOWNLOADS") or "1"
+    if want_downloads not in ("0", "1"):
+        raise Fatal("CACHE_PULL_DOWNLOADS must be 0 or 1", 2)
     cache = cache_name()
     name = bucket()
     base = under_workdir(env("CI_MIRROR_DIR"), "CI_MIRROR_DIR")
@@ -1040,6 +1044,9 @@ def cmd_pull():
     if want_sstate == "0":
         say("not pulling sstate/ (CACHE_PULL_SSTATE=0)")
         targets = targets[1:]
+    if want_downloads == "0":
+        say("not pulling downloads/ (CACHE_PULL_DOWNLOADS=0)")
+        targets = [t for t in targets if t[0] != "downloads/"]
     aws = Aws()
     try:
         for prefix, path in targets:

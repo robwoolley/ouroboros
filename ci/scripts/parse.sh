@@ -15,6 +15,10 @@
 #             unbuildable  the packages of a packagegroup-ros-* target that do
 #                          not resolve: "bitbake -n -k" with each as a target,
 #                          stopped at the same place
+#             cache-count  how many sstate tasks the target wants and how many
+#                          are already in the caches, as a build would see it:
+#                          "bitbake -n" with ci/kas/mirrors.yml and
+#                          mirror-cdn.yml, stopped at the sstate summary
 #   target    a bitbake target name, with no :do_task
 #   variants  one to four, separated by commas. A variant is a profile, default
 #             or desktop (D47), and any fragments, joined with "+":
@@ -25,12 +29,19 @@
 #   bitbake is asked to stop then, kas checkout and the like are ended, and no
 #   more variants are started.
 #
-# The modes need no cache, so ci/kas/mirrors.yml and mirror-cdn.yml are left
-# out. SSTATE_MIRRORS is then empty and bitbake asks no server about each of
+# cache-count needs what the host restored for each variant's profile before the
+# container started (parse.yml, cache-sync.sh), under WORKDIR:
+#   ci-mirror/<profile>/sstate            our cache (wrynose, wrynose-desktop)
+#   ci-hashdb/<profile>/hashserv.db       its saved hash-equivalence database
+# Each variant starts from a fresh copy of that database. bitbake changes the
+# copy, and nothing saves it. The Yocto CDN and hash server are asked over the
+# network, as in a build.
+#
+# The other modes need no cache, so ci/kas/mirrors.yml and mirror-cdn.yml are
+# left out. SSTATE_MIRRORS is then empty and bitbake asks no server about each of
 # some 20000 sstate objects, nor the Yocto hash-equivalence server about each
 # task. "Wanted" is right, "Missed" means nothing, and the hashes are bitbake's
-# own: compare them between variants, not with names in the cache. A mode that
-# counts the cache (T8.9 step 2) has to add mirrors.yml.
+# own: compare them between variants, not with names in the cache.
 #
 # Results, under WORKDIR/build/parse-results/ (removed first; the host collects
 # them, and they are complete up to where a stopped run got to):
@@ -59,7 +70,8 @@ fi
 [ $# = 3 ] || fail 2 "usage: parse.sh [--check] <mode> <target> <variants>"
 mode="$1"
 target="$2"
-[[ "$mode" =~ ^(resolve|signatures|unbuildable)$ ]] || fail 2 "mode must be resolve, signatures or unbuildable"
+[[ "$mode" =~ ^(resolve|signatures|unbuildable|cache-count)$ ]] ||
+    fail 2 "mode must be resolve, signatures, unbuildable or cache-count"
 # The target and the variants come from workflow inputs, and end up in a shell
 # command (kas shell -c) and in file names.
 [[ "$target" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$ ]] ||
@@ -215,10 +227,37 @@ checkout_error() {
 }
 setup_error() { record status setup-error; fail 2 "$variant: $1"; }
 
+# cache-count: this variant's mirror, and a database of its own. PERSISTENT_DIR,
+# build/cache, also holds the unihashes bitbake was told, which must not pass
+# from one variant, and so maybe one cache, to the next.
+use_cache() {
+    local mirror="$WORKDIR/ci-mirror/$1" db="$WORKDIR/ci-hashdb/$1/hashserv.db"
+    [[ -d "$mirror/sstate" && -f "$db" ]] || setup_error "the $1 cache was not restored"
+    export CI_MIRROR_DIR="$mirror"
+    { rm -rf -- "$build_dir/cache" && mkdir -p "$build_dir/cache" &&
+        cp -- "$db" "$build_dir/cache/hashserv.db"; } || setup_error "cannot place the hash database"
+}
+
+# The figures of bitbake's first sstate summary.
+record_cache() {
+    local n='([0-9]{1,9})' line
+    line="$(grep -aoE "${summary_text}[0-9]{1,9} Local [0-9]{1,9} Mirrors [0-9]{1,9} Missed [0-9]{1,9} Current [0-9]{1,9} " \
+        "$dir/bitbake.log" | head -n 1)"
+    [[ "$line" =~ Local\ $n\ Mirrors\ $n\ Missed\ $n\ Current\ $n ]] || return 1
+    record local "${BASH_REMATCH[1]}"
+    record mirrors "${BASH_REMATCH[2]}"
+    record missed "${BASH_REMATCH[3]}"
+    record current "${BASH_REMATCH[4]}"
+}
+
 run_variant() {
     local part config rc limited started wanted
     IFS=+ read -r -a parts <<< "$variant"
     config="$kas_dir/lyrical-wrynose-qemux86-64.yml"
+    if [ "$mode" = cache-count ]; then
+        use_cache "${parts[0]}"
+        config+=":$kas_dir/mirrors.yml:$kas_dir/mirror-cdn.yml"
+    fi
     # Its lock file is merged after the main one and wins (see build.sh).
     [ "${parts[0]}" != desktop ] || config+=":$kas_dir/desktop.yml"
     for part in "${parts[@]:1}"; do config+=":$kas_dir/parse/$part.yml"; done
@@ -259,7 +298,7 @@ run_variant() {
 
     begin "$mode $target"
     case "$mode" in
-        resolve) bitbake_step bitbake.log 1 -n "$target" ;;
+        resolve | cache-count) bitbake_step bitbake.log 1 -n "$target" ;;
         signatures)
             rm -f -- "$build_dir/locked-sigs.inc"
             bitbake_step bitbake.log 0 -S none -S lockedsigs "$target" ;;
@@ -269,6 +308,13 @@ run_variant() {
             bitbake_step bitbake.log 1 -n -k "${names[@]}" ;;
     esac
     end bitbake
+
+    # Without uninative, native sstate has other paths and would count as missed.
+    if [ "$mode" = cache-count ] && grep -qa 'Disabling uninative' "$dir/parse.log" "$dir/bitbake.log"; then
+        echo "::warning::parse.sh: uninative was not fetched, so the cache cannot be counted"
+        finish bitbake-failed
+        return
+    fi
 
     # Printed only once every dependency has been resolved.
     wanted="$(grep -aoE "${summary_text}[0-9]{1,9}" "$dir/bitbake.log" | head -n 1)"
@@ -289,6 +335,8 @@ run_variant() {
 
     case "$mode" in
         resolve) finish ok ;;
+        cache-count)
+            if record_cache; then finish ok; else finish bitbake-failed; fi ;;
         unbuildable)
             helper unbuildable "$dir/bitbake.log" "$dir/packages.txt" > "$dir/unbuildable.txt" ||
                 setup_error "could not read bitbake's log"

@@ -20,6 +20,7 @@
 #   cache name     sstate/ and hashserv/ are under YOCTO_RELEASE, or under
 #                  <release>-desktop with CI_PROFILE=desktop (unset: default)
 #   pull           CI_MIRROR_DIR; optional CACHE_PULL_SSTATE=0 (downloads only)
+#                  or CACHE_PULL_DOWNLOADS=0 (sstate only)
 #   push, drain    CI_OUTBOX_DIR, CACHE_WRITE=1
 #   hashserv-*     CI_HASHSERV_DB (save also needs CACHE_WRITE=1)
 #   report         CACHE_WRITE=1, GITHUB_REF=main, GITHUB_RUN_ID, _ATTEMPT,

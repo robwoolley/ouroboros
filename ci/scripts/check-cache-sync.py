@@ -694,6 +694,7 @@ class Pull(Base):
 
     def test_rejects_a_bad_pull_switch(self):
         self.run_sync("pull", rc=2, CACHE_PULL_SSTATE="no")
+        self.run_sync("pull", rc=2, CACHE_PULL_DOWNLOADS="no")
         self.assertEqual(self.calls("s3"), [])
 
     def test_refuses_a_filled_or_linked_directory(self):
