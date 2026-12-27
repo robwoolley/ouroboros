@@ -48,7 +48,7 @@ D46 to D54 were accepted on 2026-12-24, D55 on 2026-12-25, D56 and D57 on
 | T8.1 Desktop profile | container-build, workflows, cache-ops (manifest key) | done | [T8.1](T8.1-desktop-full.md) |
 | T8.2 Build desktop-full on the runners | orchestrator | done | [T8.2](T8.2-desktop-runs.md) |
 | T8.3 Prune the desktop cache | cache-ops, workflows | todo | [T8.3](T8.3-prune-desktop.md) |
-| T8.4 Build superflore sync PRs | workflows, container-build | todo | [T8.4](T8.4-sync-pr-builds.md) |
+| T8.4 Build superflore sync PRs | workflows, container-build | in progress | [T8.4](T8.4-sync-pr-builds.md) |
 | T8.5 Size the ROS world build | container-build | done | [T8.5](T8.5-ros-world.md) |
 | T8.6 Upstream contributions | orchestrator, container-build | todo | [T8.6](T8.6-upstream.md) |
 | T8.7 Verify M8 | verifier | todo | [T8.7](T8.7-verify.md) |
