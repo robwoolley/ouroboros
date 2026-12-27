@@ -4,7 +4,8 @@
 #
 # META_ROS_REF (M8, T8.4, sync-pr.yml only; unset otherwise) is a 40-hex commit
 # of the ros layer to build instead of the locked one. It needs CACHE_WRITE=0,
-# the default profile and no write-role input.
+# the default profile and no write-role input. build.sh then regenerates
+# meta-ros's skip list before the build, and the summary says what changed.
 #
 # The caller checks out ouroboros into GITHUB_WORKSPACE/ouroboros (with
 # persist-credentials: false), gives the job id-token: write, and sets these in
@@ -394,7 +395,10 @@ runs:
           build/ci-logs/bblayers.conf \
           build/ci-logs/sstate-accounting.tsv \
           build/ci-logs/manifest-names.tsv \
-          build/ci-logs/sstate-archives.txt
+          build/ci-logs/sstate-archives.txt \
+          build/ci-logs/regenerate.log \
+          build/ci-logs/regenerate.tsv \
+          build/ci-logs/regenerated-unavailable.inc
 
     - name: Upload logs
       if: always() && steps.stage.outcome == 'success'
@@ -555,6 +559,29 @@ runs:
           fi
           if [ -f "$RUNNER_TEMP/drain.log" ]; then
             grep -E '^cache-sync: uploaded [0-9]+ files' "$RUNNER_TEMP/drain.log" | sed 's/^/    /' || true
+          fi
+          # Only with META_ROS_REF (sync-pr.yml). Written where build code
+          # can write: only rows of the expected form are shown.
+          if [ -n "${META_ROS_REF:-}" ]; then
+            regen="$RUNNER_TEMP/build-logs/build__ci-logs__regenerate.tsv"
+            echo
+            echo "Skip files regenerated before the build (packagegroup-ros-world not checked):"
+            echo
+            if [ -f "$regen" ]; then
+              head -c 65536 "$regen" | LC_ALL=C awk -F '\t' '
+                NF != 2 { next }
+                $1 == "inc" && $2 ~ /^(added|changed|unchanged)$/ { print "    ros-distro-recipe-unavailable.inc: " $2 }
+                $1 == "entries" && $2 ~ /^[0-9]+$/ { print "    SKIP_RECIPE entries: " substr($2, 1, 7) }
+                $1 == "seconds" && $2 ~ /^[0-9]+$/ { print "    time: " substr($2, 1, 7) " s" }
+                $1 == "removed" && $2 ~ /^[A-Za-z0-9._+%\/-]+[.]bbappend$/ && length($2) <= 200 {
+                  if (++n <= 100) print "    removed: " $2
+                }
+                END { print "    bbappends removed: " n + 0 (n > 100 ? " (100 shown)" : "") }
+              '
+            else
+              echo "    Not done: the job stopped before or during it (regenerate.log, if any, is in the log artifact)."
+            fi
+            echo
           fi
           if [ -f "$log" ]; then
             results "$log"
