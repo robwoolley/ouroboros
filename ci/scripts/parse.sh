@@ -22,7 +22,8 @@
 #             checkout. No other configuration is accepted.
 #
 # Environment: BUILD_DEADLINE, seconds since the epoch (unset: no limit).
-#   bitbake is asked to stop then, and no more variants are started.
+#   bitbake is asked to stop then, kas checkout and the like are ended, and no
+#   more variants are started.
 #
 # The modes need no cache, so ci/kas/mirrors.yml and mirror-cdn.yml are left
 # out. SSTATE_MIRRORS is then empty and bitbake asks no server about each of
@@ -107,6 +108,18 @@ record() { printf '%s\t%s\t%s\n' "$number" "$1" "$2" >> "$out/results.tsv"; }
 # record_all: "key<TAB>value" lines on stdin
 record_all() { local key value; while IFS=$'\t' read -r key value; do record "$key" "$value"; done; }
 late() { [ "$deadline" != 0 ] && [ "$(date +%s)" -ge "$deadline" ]; }
+# within <command...>: run it, ended at the deadline. If it fails and it is
+# "late", the time limit is why.
+within() {
+    local left=$((deadline - $(date +%s)))
+    if [ "$deadline" = 0 ]; then
+        "$@"
+    elif [ "$left" -gt 0 ]; then
+        timeout --kill-after=10 "$left" "$@"
+    else
+        return 124
+    fi
+}
 begin() { echo "::group::$variant: $1"; started="$(date +%s)"; }
 # end <phase>: close the group and record how long the phase took
 end() {
@@ -174,7 +187,7 @@ list_packages() {
     mapfile -t recipes < <(find "$KAS_WORK_DIR/layers/meta-ros" \
         -path "*/packagegroups/$target.bb" -type f 2>/dev/null)
     [ "${#recipes[@]}" = 1 ] || { echo "found ${#recipes[@]} recipes named $target.bb"; return 1; }
-    kas shell "$config" -c "bitbake -b $(printf '%q' "${recipes[0]}") -e" \
+    within kas shell "$config" -c "bitbake -b $(printf '%q' "${recipes[0]}") -e" \
         > "$dir/environment" 2> "$dir/packages.log" || { cat "$dir/packages.log"; return 1; }
     helper packages "$dir/environment" "$target" > "$dir/packages.txt" || return 1
     rm -f -- "$dir/environment"
@@ -194,6 +207,12 @@ finish() {
     echo "$variant: $1"
     [ "$1" = ok ] || result=1
 }
+# checkout_error <message>: the time limit, or a setup error, which exits.
+checkout_error() {
+    late || setup_error "$1"
+    end checkout
+    finish time-limit
+}
 setup_error() { record status setup-error; fail 2 "$variant: $1"; }
 
 run_variant() {
@@ -205,11 +224,12 @@ run_variant() {
     for part in "${parts[@]:1}"; do config+=":$kas_dir/parse/$part.yml"; done
 
     begin "kas checkout ($config)"
-    kas checkout "$config" 2>&1 | tee "$dir/kas-checkout.log"
-    [ "${PIPESTATUS[0]}" = 0 ] || setup_error "kas checkout failed"
+    within kas checkout "$config" 2>&1 | tee "$dir/kas-checkout.log"
+    [ "${PIPESTATUS[0]}" = 0 ] || { checkout_error "kas checkout failed"; return; }
     ! grep -q -e 'without commit' -e 'deprecated refspec' "$dir/kas-checkout.log" ||
         setup_error "a layer repository is not locked (ci/kas/*.lock.yml)"
-    kas dump --resolve-refs "$config" > "$dir/kas-dump-resolved.yml" || setup_error "kas dump failed"
+    within kas dump --resolve-refs "$config" > "$dir/kas-dump-resolved.yml" ||
+        { checkout_error "kas dump failed"; return; }
     if [ "${parts[0]}" = desktop ]; then
         helper lock-applied "$kas_dir/desktop.lock.yml" "$dir/kas-dump-resolved.yml" ||
             setup_error "ci/kas/desktop.lock.yml did not take effect"
@@ -226,6 +246,11 @@ run_variant() {
     if [[ "$target" == packagegroup-ros-* ]]; then
         begin "the packages of $target"
         if ! list_packages; then
+            if late; then
+                end packages
+                finish time-limit
+                return
+            fi
             [ "$mode" != unbuildable ] || setup_error "could not list the packages of $target"
             echo "::warning::parse.sh: could not list the packages of $target"
         fi
