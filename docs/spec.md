@@ -224,7 +224,8 @@ ouroboros/
 | `YOCTO_RELEASE` | workflow | `wrynose` | Yocto branch |
 | `KAS_MACHINE` | workflow | `qemux86-64` | MACHINE |
 | `TARGET` | workflow input | `ros-image-core` | bitbake target |
-| `META_ROS_REF` | `sync-pr.yml` only | empty | build one meta-ros commit (40 hex); needs `CACHE_WRITE=0` and the default profile (D52) |
+| `META_ROS_REF` | `sync-pr.yml` only | empty | build one meta-ros commit (40 hex); needs `CACHE_WRITE=0` and the default profile (D52); the skip list is regenerated first (D58) |
+| `REGEN_LIMIT_SECONDS` | `build.sh` default (M8) | `1800` | limit of that regeneration, never past `BUILD_DEADLINE`; not passed into the container by the workflows |
 | `META_ROS_URL` | none | empty | refused: builds of a meta-ros fork are not supported |
 | `CROPS_IMAGE` | repo variable | `ghcr.io/robwoolley/ouroboros/crops-ci@sha256:…` | build container, by digest |
 | `WORKDIR` | workflow / runner AMI | `$GITHUB_WORKSPACE`, later `/mnt/nvme/work` | the CROPS workdir |
@@ -510,7 +511,7 @@ US region; sandbox and prod in one account; one public repo; GitHub-hosted M1;
 - [ ] **meta-ros branch.** ros/meta-ros has no `lyrical` branch. The build
       branch's Wrynose config builds the `wrynose` branch, which contains
       `meta-ros2-lyrical`. CI uses that by default; only `sync-pr.yml` can point
-      it at another commit (`META_ROS_REF`, D52). Which branch should be the
+      it at another commit (`META_ROS_REF`, D52, D58). Which branch should be the
       default?
 - [ ] **Region.** Chosen in M0 from `scripts/aws/check-account.sh` output.
 - [ ] **ECR or GHCR** for the build image once runners are on AWS (D7).
