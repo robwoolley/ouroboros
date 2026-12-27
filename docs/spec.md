@@ -252,6 +252,7 @@ ouroboros/
 | `PRUNE_VERIFIED_RUN_ID` | `sstate-prune.yml` (M7) | a run ID | set only after the workflow has checked that the named dry run succeeded on `main`; a delete refuses without it |
 | `BUILD_LIMIT_SECONDS` | workflow (M5) | `10800`; `build.yml` with the desktop profile `25200` (D56) | time from the start of the job until bitbake is asked to stop |
 | `PARSE_LIMIT_SECONDS`, `PARSE_HARD_SECONDS` | `parse.yml` (M8) | seconds | time until bitbake is asked to stop, and until the container is given up; used on the host only |
+| `CACHE_PULL_DOWNLOADS` | host step (M8) | `1`; `0` in `parse.yml`'s cache count | whether `cache-sync.sh pull` also copies `downloads/`. The `count` job also sets `CI_PROFILE`, `CI_MIRROR_DIR` and `CI_HASHSERV_DB`, one of each per profile under `WORKDIR` |
 | `BUILD_DEADLINE` | host step (M5) | epoch seconds | that moment, passed into the container |
 | `BUILD_STOP_GRACE` | workflow (M5) | `900` | seconds running tasks get before a second interrupt |
 
@@ -437,6 +438,7 @@ Production changes go through Rob.
 - [ ] Fork-PR workflows require approval before they run on self-hosted runners
 - [ ] AWS credentials come only from OIDC; no access keys in secrets, files or AMIs
 - [ ] Each role's trust policy pins `repo:robwoolley/ouroboros` and the `ref` or `event`; the write and prune roles are limited to `refs/heads/main` (and the seed workflow) and exclude every pull request; for the GitHub OIDC roles, `StringEquals` only, no wildcards
+- [ ] `parse.yml` has no credentials except in its `count` job, which runs only for that mode from `main`, with the read role (D57)
 - [ ] Runners are ephemeral and a runner never takes a second job
 - [ ] Bucket has Block Public Access on and no bucket policy grants `*`
 - [ ] Third-party actions are pinned to a commit SHA
