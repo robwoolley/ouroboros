@@ -1,0 +1,194 @@
+# M8 (T8.9, D57): parse checks on a Spot runner: does a target resolve, which
+# signatures change, what cannot be built. Nothing is built and no cache is
+# read or written.
+#
+# Dispatch only, and it starts a Spot instance (costs money: about $0.50 at
+# the 90-minute limit, an estimate). From any branch, as it uses no
+# credentials: no id-token, no secrets, no AWS. check-workflows.sh checks that.
+#   gh workflow run parse.yml --ref main -f mode=signatures \
+#     -f target=packagegroup-ros-world-lyrical -f variants=desktop+world-skip
+# ci/scripts/parse.sh describes the modes and the variants. A variant's
+# fragments are files in ci/kas/parse/ on the dispatched branch; nothing else
+# about the configuration can be chosen here.
+#
+# The branch, and the recipes, can write anything into the results: treat the
+# artifact and the figures of a run from a branch as that branch's own.
+#
+# A Spot interruption loses the run, and is not retried: dispatch it again.
+#
+# Needs the repository variable CROPS_IMAGE.
+
+name: parse
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "what to find out"
+        type: choice
+        options:
+          - "resolve"
+          - "signatures"
+          - "unbuildable"
+        default: "resolve"
+      target:
+        description: "bitbake target"
+        default: "ros-image-core"
+      variants:
+        description: "one to four, comma-separated: default or desktop, then +fragment (ci/kas/parse); the first is the reference"
+        default: "default"
+
+permissions:
+  contents: read
+
+env:
+  CROPS_IMAGE: ${{ vars.CROPS_IMAGE }}
+  PARSE_MODE: ${{ inputs.mode }}
+  PARSE_TARGET: ${{ inputs.target }}
+  PARSE_VARIANTS: ${{ inputs.variants }}
+
+jobs:
+  # On a hosted runner, so that a wrong input costs nothing.
+  check:
+    if: github.repository == 'robwoolley/ouroboros'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out ouroboros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the inputs
+        run: |
+          if [[ "$CROPS_IMAGE" != *@sha256:* ]]; then
+            echo "::error::Repository variable CROPS_IMAGE is not set or not pinned by digest."
+            exit 2
+          fi
+          ci/scripts/parse.sh --check "$PARSE_MODE" "$PARSE_TARGET" "$PARSE_VARIANTS"
+
+  parse:
+    needs: check
+    runs-on: ouroboros-spot
+    # One parse run at a time, so that builds keep the other Spot slot. GitHub
+    # keeps one run waiting; a third dispatch replaces the waiting one.
+    concurrency:
+      group: parse-spot
+      cancel-in-progress: false
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Instance-store disk. Must not contain the checkout in GITHUB_WORKSPACE.
+      WORKDIR: /mnt/nvme/work
+      # Seconds from the first step. bitbake is asked to stop at the first; at
+      # the second the container is given up. The rest of the 90 minutes is for
+      # the results.
+      PARSE_LIMIT_SECONDS: "4200"
+      PARSE_HARD_SECONDS: "4680"
+      # So that a later step can stop exactly this container.
+      CROPS_NAME: ouroboros-parse-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Note the start time
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Check out ouroboros
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ouroboros
+          persist-credentials: false
+
+      - name: Stage ouroboros into the work directory
+        id: stage
+        run: |
+          mkdir -p "$WORKDIR"
+          rm -rf -- "${WORKDIR:?}/ouroboros" "${WORKDIR:?}/build/parse-results"
+          cp -a "$GITHUB_WORKSPACE/ouroboros" "$WORKDIR/ouroboros"
+          df -h "$WORKDIR"
+          nproc
+          free -g
+
+      - name: Pull the build image
+        run: |
+          timeout --kill-after=30 900 docker pull --quiet "$CROPS_IMAGE" || {
+            echo "::error::Could not pull the build image in time."
+            exit 2
+          }
+
+      - name: Parse
+        run: |
+          export BUILD_DEADLINE=$((JOB_STARTED + PARSE_LIMIT_SECONDS))
+          left=$((JOB_STARTED + PARSE_HARD_SECONDS - $(date +%s)))
+          # The output is untrusted: the runner must not act on workflow
+          # commands in it. The container never gets the token.
+          read -r token < /proc/sys/kernel/random/uuid
+          resume() { printf '\n::%s::\n' "$token"; }
+          trap resume EXIT
+          echo "::stop-commands::$token"
+          rc=0
+          timeout --kill-after=30 "$left" \
+            "$GITHUB_WORKSPACE/ouroboros/ci/scripts/crops-run.sh" \
+            ouroboros/ci/scripts/parse.sh "$PARSE_MODE" "$PARSE_TARGET" "$PARSE_VARIANTS" || rc=$?
+          resume
+          trap - EXIT
+          case "$rc" in
+            0) ;;
+            1) echo "::error::A variant did not resolve, failed or met the time limit; see the summary."; exit 1 ;;
+            124 | 137) echo "::error::The parse did not stop at its time limit, so it was given up."; exit 2 ;;
+            *) echo "::error::Setup error (exit code $rc); see the log above."; exit 2 ;;
+          esac
+
+      - name: Stop the container
+        # Killing the docker client, as a cancelled or timed-out step does,
+        # leaves the container running and writing.
+        if: always()
+        run: |
+          running() { docker ps --quiet --filter "name=^${CROPS_NAME}\$"; }
+          if [ -n "$(running)" ]; then
+            docker stop --time 10 "$CROPS_NAME" > /dev/null || true
+            if [ -n "$(running)" ]; then
+              echo "::error::The container could not be stopped."
+              exit 1
+            fi
+          fi
+
+      - name: Collect the results
+        # Through cache-sync.sh, which follows no symlink that the container
+        # made; upload-artifact would. This command of it uses no AWS.
+        id: collect
+        if: always() && steps.stage.outcome == 'success'
+        run: |
+          files=(build/parse-results/results.tsv)
+          for v in v1 v2 v3 v4; do
+            [ -d "$WORKDIR/build/parse-results/$v" ] || continue
+            for name in kas-checkout.log kas-dump-resolved.yml parse.log packages.log packages.txt \
+              bitbake.log locked-sigs.inc changes.tsv unbuildable.txt; do
+              files+=("build/parse-results/$v/$name")
+            done
+          done
+          "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" collect-logs \
+            "$RUNNER_TEMP/parse-results" "${files[@]}"
+
+      - name: Summary
+        # Only what matches a strict pattern is shown (parse-results.py). The
+        # inputs were checked by the first job.
+        if: always() && steps.stage.outcome == 'success'
+        run: |
+          {
+            echo "### Parse: $PARSE_MODE \`$PARSE_TARGET\`"
+            echo
+            echo "Commit \`$GITHUB_SHA\`, image \`$CROPS_IMAGE\`, $(nproc) CPUs."
+            echo
+            python3 -I -B "$GITHUB_WORKSPACE/ouroboros/ci/scripts/parse-results.py" \
+              summary "$RUNNER_TEMP/parse-results"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: always() && steps.stage.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parse-results
+          path: ${{ runner.temp }}/parse-results
+          if-no-files-found: warn
+          retention-days: 14

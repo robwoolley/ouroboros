@@ -82,5 +82,8 @@ jobs:
       - name: sync-pr-poll.py offline tests (stand-in API)
         run: python3 -I ci/scripts/check-sync-pr.py
 
+      - name: parse.sh, parse-results.py and parse.yml tests (stand-ins)
+        run: python3 -I ci/scripts/check-parse.py
+
       - name: build.sh, accounting, crops-run.sh and workflow guard tests (stubs)
         run: ci/scripts/check-build.sh
