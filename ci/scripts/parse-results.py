@@ -32,6 +32,8 @@ SIG = re.compile(r"    ([^ :]+):do_([a-z0-9_]+):([0-9a-f]{64}) \\\n?")
 MAX_READ = 4 * 1024 ** 2
 MAX_VARIANTS = 4
 MAX_SHOWN = 200
+# YOCTO_RELEASE: with the profile it names the cache (spec 3.4).
+RELEASE = "wrynose"
 PREFIX = "build__parse-results__"
 VARIANT = re.compile(r"(?:default|desktop)(?:\+[a-z0-9][a-z0-9-]{0,39}){0,5}")
 NUMBER = re.compile(r"[0-9]{1,9}")
@@ -164,6 +166,20 @@ def table(heads, rows):
     yield ""
 
 
+def cache_row(v):
+    """bitbake's sstate summary of one variant, as cache-count recorded it."""
+    name = v.get("variant", "?")
+    cache = RELEASE + ("-desktop" if name.startswith("desktop") else "")
+    wanted, missed = v.get("wanted"), v.get("missed")
+    available = share = "-"
+    if wanted and missed and int(missed) <= int(wanted):
+        available = str(int(wanted) - int(missed))
+        if int(wanted):
+            share = "%.1f" % (100 * int(available) / int(wanted))
+    return [name, cache, wanted or "-", available, missed or "-", share] + [
+        v.get(k, "-") for k in ("local", "mirrors", "current")]
+
+
 def summary(logs):
     values, refused = load(logs)
     if not values:
@@ -181,6 +197,12 @@ def summary(logs):
          + [v.get(k, "-") for k in
             ("packages", "unbuildable", "tasks", "sstate-tasks", "wanted", "missing")]
          for _, v in rows])
+    if any("missed" in v for _, v in rows):
+        yield "sstate tasks already in our cache or on the Yocto CDN (bitbake does not say which):"
+        yield ""
+        yield from table(("Variant", "Our cache", "Wanted", "Available", "Missed", "Available %",
+                          "Local", "Mirrors", "Current"),
+                         [cache_row(v) for _, v in rows])
     if any("same-sstate" in v for _, v in rows):
         yield "sstate tasks compared with %s:" % values.get(1, {}).get("variant", "?")
         yield ""

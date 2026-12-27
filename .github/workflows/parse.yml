@@ -1,15 +1,23 @@
 # M8 (T8.9, D57): parse checks on a Spot runner: does a target resolve, which
-# signatures change, what cannot be built. Nothing is built and no cache is
-# read or written.
+# signatures change, what cannot be built, how much is cached. Nothing is built
+# and no cache is written.
 #
 # Dispatch only, and it starts a Spot instance (costs money: about $0.50 at
-# the 90-minute limit, an estimate). From any branch, as it uses no
-# credentials: no id-token, no secrets, no AWS. check-workflows.sh checks that.
+# the 90-minute limit, an estimate).
 #   gh workflow run parse.yml --ref main -f mode=signatures \
 #     -f target=packagegroup-ros-world-lyrical -f variants=desktop+world-skip
+#   gh workflow run parse.yml --ref main -f mode=cache-count \
+#     -f target=desktop-full -f variants=desktop
 # ci/scripts/parse.sh describes the modes and the variants. A variant's
 # fragments are files in ci/kas/parse/ on the dispatched branch; nothing else
 # about the configuration can be chosen here.
+#
+# The modes resolve, signatures and unbuildable run from any branch, as they use
+# no credentials: no id-token, no secrets, no AWS. The mode cache-count is a job
+# of its own that runs from main only: its host copies the cache in with the
+# read role (secrets AWS_ROLE_READ and CI_BUCKET, variable CI_REGION), and the
+# build container gets no credentials (D19, D24). check-workflows.sh checks that
+# nothing else here can use any.
 #
 # The branch, and the recipes, can write anything into the results: treat the
 # artifact and the figures of a run from a branch as that branch's own.
@@ -30,6 +38,7 @@ on:
           - "resolve"
           - "signatures"
           - "unbuildable"
+          - "cache-count"
         default: "resolve"
       target:
         description: "bitbake target"
@@ -65,21 +74,27 @@ jobs:
             echo "::error::Repository variable CROPS_IMAGE is not set or not pinned by digest."
             exit 2
           fi
+          if [ "$PARSE_MODE" = cache-count ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::The mode cache-count runs from main only."
+            exit 2
+          fi
           ci/scripts/parse.sh --check "$PARSE_MODE" "$PARSE_TARGET" "$PARSE_VARIANTS"
 
   parse:
     needs: check
+    if: inputs.mode != 'cache-count'
     runs-on: ouroboros-spot
     # One parse run at a time, so that builds keep the other Spot slot. GitHub
-    # keeps one run waiting; a third dispatch replaces the waiting one.
+    # keeps one run waiting; a third dispatch replaces the waiting one. A job
+    # that will be skipped has a group of its own, so that it displaces none.
     concurrency:
-      group: parse-spot
+      group: ${{ inputs.mode != 'cache-count' && 'parse-spot' || format('parse-skipped-{0}', github.run_id) }}
       cancel-in-progress: false
     timeout-minutes: 90
     defaults:
       run:
         shell: bash
-    env:
+    env: &env
       # Instance-store disk. Must not contain the checkout in GITHUB_WORKSPACE.
       WORKDIR: /mnt/nvme/work
       # Seconds from the first step. bitbake is asked to stop at the first; at
@@ -90,16 +105,19 @@ jobs:
       # So that a later step can stop exactly this container.
       CROPS_NAME: ouroboros-parse-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - name: Note the start time
+      - &start
+        name: Note the start time
         run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
 
-      - name: Check out ouroboros
+      - &checkout
+        name: Check out ouroboros
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ouroboros
           persist-credentials: false
 
-      - name: Stage ouroboros into the work directory
+      - &stage
+        name: Stage ouroboros into the work directory
         id: stage
         run: |
           mkdir -p "$WORKDIR"
@@ -109,14 +127,16 @@ jobs:
           nproc
           free -g
 
-      - name: Pull the build image
+      - &image
+        name: Pull the build image
         run: |
           timeout --kill-after=30 900 docker pull --quiet "$CROPS_IMAGE" || {
             echo "::error::Could not pull the build image in time."
             exit 2
           }
 
-      - name: Parse
+      - &parse
+        name: Parse
         run: |
           export BUILD_DEADLINE=$((JOB_STARTED + PARSE_LIMIT_SECONDS))
           left=$((JOB_STARTED + PARSE_HARD_SECONDS - $(date +%s)))
@@ -144,7 +164,8 @@ jobs:
             *) echo "::error::Setup error (exit code $rc); see the log above."; exit 2 ;;
           esac
 
-      - name: Stop the container
+      - &stop
+        name: Stop the container
         # Killing the docker client, as a cancelled or timed-out step does,
         # leaves the container running and writing.
         if: always()
@@ -158,7 +179,8 @@ jobs:
             fi
           fi
 
-      - name: Collect the results
+      - &collect
+        name: Collect the results
         # Through cache-sync.sh, which follows no symlink that the container
         # made; upload-artifact would. This command of it uses no AWS.
         id: collect
@@ -175,7 +197,8 @@ jobs:
           "$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh" collect-logs \
             "$RUNNER_TEMP/parse-results" "${files[@]}"
 
-      - name: Summary
+      - &summary
+        name: Summary
         # Only what matches a strict pattern is shown (parse-results.py). The
         # inputs were checked by the first job.
         if: always() && steps.stage.outcome == 'success'
@@ -187,9 +210,18 @@ jobs:
             echo
             python3 -I -B "$GITHUB_WORKSPACE/ouroboros/ci/scripts/parse-results.py" \
               summary "$RUNNER_TEMP/parse-results"
+            # Only mode cache-count has this log, which the host wrote.
+            if [ -f "$RUNNER_TEMP/restore.log" ]; then
+              echo
+              echo "Restored from our cache:"
+              echo
+              grep -E '^cache-sync: (pulled|restored the hash database)' "$RUNNER_TEMP/restore.log" |
+                sed 's/^/    /' || true
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the results
+      - &upload
+        name: Upload the results
         if: always() && steps.stage.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -197,3 +229,70 @@ jobs:
           path: ${{ runner.temp }}/parse-results
           if-no-files-found: warn
           retention-days: 14
+
+  # Mode cache-count: the only job with AWS access, with the read role, and only
+  # from main. check-workflows.sh allows the if: below, one id-token and the two
+  # secrets of the restore step, and nothing else. The steps that are aliases are
+  # the parse job's, which has none of the three.
+  count:
+    needs: check
+    if: github.repository == 'robwoolley/ouroboros' && github.ref == 'refs/heads/main' && inputs.mode == 'cache-count'
+    runs-on: ouroboros-spot
+    # The same queue as the parse job's.
+    concurrency:
+      group: ${{ inputs.mode == 'cache-count' && github.ref == 'refs/heads/main' && 'parse-spot' || format('parse-skipped-{0}-count', github.run_id) }}
+      cancel-in-progress: false
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    env: *env
+    steps:
+      - *start
+      - *checkout
+      - *stage
+      - *image
+
+      - name: Restore the caches
+        # On the host, before any build code runs, with the code that builds use
+        # (cache-sync.sh). Read role only: it writes nothing to the cache. The
+        # downloads are not copied, as nothing is built.
+        env:
+          CI_BUCKET: ${{ secrets.CI_BUCKET }}
+          AWS_ROLE_READ: ${{ secrets.AWS_ROLE_READ }}
+          CI_REGION: ${{ vars.CI_REGION }}
+          YOCTO_RELEASE: wrynose
+          CACHE_WRITE: "0"
+          CACHE_PULL_DOWNLOADS: "0"
+        run: |
+          die() { echo "::error::$1"; exit 2; }
+          [ "$GITHUB_REF" = refs/heads/main ] || die "The mode cache-count runs from main only."
+          [ -n "$CI_REGION" ] || die "Repository variable CI_REGION is not set."
+          sync="$GITHUB_WORKSPACE/ouroboros/ci/scripts/cache-sync.sh"
+          rm -rf -- "${WORKDIR:?}/ci-mirror" "${WORKDIR:?}/ci-hashdb"
+          # One restore for each profile among the variants.
+          for profile in default desktop; do
+            [[ ",$PARSE_VARIANTS" =~ ,$profile([+,]|$) ]] || continue
+            export CI_PROFILE="$profile"
+            export CI_MIRROR_DIR="$WORKDIR/ci-mirror/$profile"
+            export CI_HASHSERV_DB="$WORKDIR/ci-hashdb/$profile/hashserv.db"
+            for command in pull hashserv-restore; do
+              left=$((JOB_STARTED + PARSE_LIMIT_SECONDS - $(date +%s)))
+              # timeout takes 0 as no limit.
+              [ "$left" -gt 0 ] || die "The time limit passed while the caches were restored."
+              timeout --kill-after=30 "$left" "$sync" "$command" | tee -a "$RUNNER_TEMP/restore.log" ||
+                die "Could not restore the $profile cache."
+            done
+            # A restore that failed only warns, and a count without the database
+            # would be wrong.
+            [ -f "$CI_HASHSERV_DB" ] || die "There is no hash database for the $profile cache."
+          done
+
+      - *parse
+      - *stop
+      - *collect
+      - *summary
+      - *upload

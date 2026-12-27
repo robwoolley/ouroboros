@@ -42,13 +42,23 @@
 #      ubuntu-24.04 (its poll job; T8.4). So does DIR/parse.yml (its check job;
 #      T8.9).
 #      Matching is by path, so a composite action named dry-run.yml is not exempt.
-#   g. DIR/parse.yml, which runs from any branch, uses no credentials (D57): no
-#      line but a comment may mention id-token, secrets, github.token,
+#   g. DIR/parse.yml, whose first modes run from any branch, uses no credentials
+#      (D57): no line but a comment may mention id-token, secrets, github.token,
 #      aws-actions or the cache-build action, in any case, or use the github
 #      context other than as github.<name>: toJSON(github) and github[...]
 #      hold the token too. Every permissions:
 #      key must be a plain block that holds "contents: read" and nothing else,
-#      and there must be one at the top level.
+#      and there must be one at the top level. The only uses: allowed are
+#      actions/checkout and actions/upload-artifact.
+#      The one exception is the job "count" (mode cache-count, T8.9 step 2).
+#      It must have exactly one job-level if:, the line that limits it to main
+#      and that mode. Only it may add "id-token: write" to its permissions
+#      block, and only the env of its step "Restore the caches" may hold the two
+#      lines that pass secrets.CI_BUCKET and secrets.AWS_ROLE_READ under their
+#      own names, once each. It may not define a YAML anchor, which another job
+#      could alias. This is a guard against accidents: a branch can change the
+#      workflow and this script, and what protects the roles is their trust in
+#      the OIDC subject.
 #
 # Remaining limits: this is a line-based awk scan, not a YAML parser. It
 # relies on yamllint (braces: forbid non-empty, indentation, quoting) to keep
@@ -308,20 +318,46 @@ check_labels() {
   ' "$f"
 }
 
-# (g) no credentials in parse.yml. Line-based too.
+# (g) no credentials in parse.yml, but in its count job. Line-based too.
 check_no_credentials() {
   awk '
     function err(line, msg) {
       printf "::error file=%s,line=%d::%s\n", FILENAME, line, msg
       bad = 1
     }
+    BEGIN {
+      main_only = "    if: github.repository == \047robwoolley/ouroboros\047 && github.ref == \047refs/heads/main\047 && inputs.mode == \047cache-count\047"
+      secret["          CI_BUCKET: ${{ secrets.CI_BUCKET }}"] = 1
+      secret["          AWS_ROLE_READ: ${{ secrets.AWS_ROLE_READ }}"] = 1
+    }
     { sub(/\r$/, ""); match($0, /^ */); ind = RLENGTH }
     # GitHub expands an expression in a "#" line of a run: block too.
     /^[[:space:]]*(#|$)/ && !index($0, "${{") { next }
+    # Which job, and whether in the restore step of the count job.
+    !/^[[:space:]]*#/ {
+      if (ind == 0) { in_jobs = ($0 ~ /^jobs:[ ]*(#.*)?$/); job = ""; restore = 0 }
+      else if (in_jobs && ind == 2) {
+        job = $0; sub(/^  /, "", job); sub(/:.*$/, "", job)
+        restore = 0
+        if (job == "count") count_line = FNR
+      }
+      if (ind <= 4 || $0 ~ /^      - /) restore = 0
+      if (job == "count") {
+        if ($0 == "      - name: Restore the caches") restore = 1
+        if ($0 ~ /^    if:/) { ifs++; if ($0 != main_only) err(FNR, "the count job of parse.yml must be limited to main and to mode cache-count (D57)") }
+        if ($0 ~ /(^|:[ ]+|-[ ]+|[[,][ ]*)&[^ &]/) err(FNR, "the count job of parse.yml may not define a YAML anchor (D57)")
+      }
+    }
+    !/^[[:space:]]*#/ && /^ *(- )?uses:/ && $0 !~ /uses:[ ]*actions\/(checkout|upload-artifact)@/ {
+      err(FNR, "parse.yml may use only actions/checkout and actions/upload-artifact (D57)")
+    }
     {
       text = tolower($0)
-      if (text ~ /id-token|secrets|github\.token([^a-z0-9_-]|$)|github_token|aws-actions|cache-build/)
-        err(FNR, "parse.yml must use no credentials (D57)")
+      allowed = 0
+      if (job == "count" && restore && ($0 in secret)) { allowed = 1; if (seen[$0]++) err(FNR, "a secret is passed twice (D57)") }
+      if (job == "count" && in_perm && perm_ind == 4 && $0 == "      id-token: write") allowed = 1
+      if (!allowed && text ~ /id-token|secrets|github\.token([^a-z0-9_-]|$)|github_token|aws-actions|cache-build/)
+        err(FNR, "parse.yml must use no credentials outside what its count job is allowed (D57)")
       # What is left after github.<name> and the GITHUB_* variables.
       gsub(/github(\.[a-z_]|_)[a-z0-9_-]*/, "", text)
       if (text ~ /github/)
@@ -330,7 +366,7 @@ check_no_credentials() {
     # A comment does not end a permissions: block.
     /^[[:space:]]*#/ { next }
     in_perm && ind > perm_ind {
-      if ($0 !~ /^ *contents: read[ ]*(#.*)?$/) err(FNR, "parse.yml may only have contents: read (D57)")
+      if ($0 !~ /^ *contents: read[ ]*(#.*)?$/ && !allowed) err(FNR, "parse.yml may only have contents: read (D57)")
       next
     }
     { in_perm = 0 }
@@ -341,6 +377,7 @@ check_no_credentials() {
     }
     END {
       if (!top) err(1, "parse.yml needs a top-level permissions: block (D57)")
+      if (count_line && ifs != 1) err(count_line, "the count job of parse.yml needs exactly one if:, which limits it to main (D57)")
       exit bad
     }
   ' "$1"
