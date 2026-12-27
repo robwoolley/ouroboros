@@ -103,10 +103,11 @@ scan() {
       comment = (line ~ /^[[:space:]]*#/)
     }
 
-    # (d) lines inside a block scalar
+    # (d) lines inside a block scalar. A "#" line counts: GitHub expands the
+    # expression in it before the shell sees a comment.
     in_run {
       if (blank || ind > run_ind) {
-        if (!comment && chk_run && index(line, "${{"))
+        if (chk_run && index(line, "${{"))
           err(FNR, "${{ }} expression inside a block scalar (pass it through env: instead)")
         next
       }
@@ -326,6 +327,8 @@ check_no_credentials() {
       if (text ~ /github/)
         err(FNR, "parse.yml may use the github context only as github.<name>: the whole of it holds the token (D57)")
     }
+    # A comment does not end a permissions: block.
+    /^[[:space:]]*#/ { next }
     in_perm && ind > perm_ind {
       if ($0 !~ /^ *contents: read[ ]*(#.*)?$/) err(FNR, "parse.yml may only have contents: read (D57)")
       next
