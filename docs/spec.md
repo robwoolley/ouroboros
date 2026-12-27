@@ -181,6 +181,7 @@ ouroboros/
   ci/kas/manifest.yml                  records every sstate name of a build (M7, D38)
   ci/kas/fetch-mirror-only.yml         fetch with only our download mirror, for T08 (M5)
   ci/kas/desktop.yml desktop.lock.yml  added by the desktop profile (M8, D47 to D49)
+  ci/kas/parse/                        fragments only parse.yml uses (M8, D57)
   ci/layers/meta-ros-ci/               mirror_updates.bbclass, file:// only (M4);
                                        ci_accounting.bbclass, sstate-accounting.py (M5)
                                        ci_manifest.bbclass (M7)
@@ -191,6 +192,8 @@ ouroboros/
   ci/scripts/check-build.sh            offline tests of the build path (M4)
   ci/scripts/crops-run.sh  dry-run.sh  parse.sh  bb-limit.sh  spot-watch.sh  spot-guard.sh
   ci/scripts/bb-limit.sh               stops bitbake cleanly at a deadline (M5)
+  ci/scripts/parse-results.py          counts and compares for parse.sh (M8)
+  ci/scripts/check-parse.py            their offline tests (M8)
   ci/scripts/write-manifest.sh         records the sstate a build used (M5)
   ci/scripts/write-manifest.py         its helper (M5)
   ci/scripts/check-write-manifest.py   their offline tests (M5)
@@ -247,6 +250,7 @@ ouroboros/
 | `CACHE_PULL_SSTATE` | host step (M7) | `1`, or `0` for `source` | whether `cache-sync.sh` copies `sstate/<release>/` in |
 | `PRUNE_VERIFIED_RUN_ID` | `sstate-prune.yml` (M7) | a run ID | set only after the workflow has checked that the named dry run succeeded on `main`; a delete refuses without it |
 | `BUILD_LIMIT_SECONDS` | workflow (M5) | `10800`; `build.yml` with the desktop profile `25200` (D56) | time from the start of the job until bitbake is asked to stop |
+| `PARSE_LIMIT_SECONDS`, `PARSE_HARD_SECONDS` | `parse.yml` (M8) | seconds | time until bitbake is asked to stop, and until the container is given up; used on the host only |
 | `BUILD_DEADLINE` | host step (M5) | epoch seconds | that moment, passed into the container |
 | `BUILD_STOP_GRACE` | workflow (M5) | `900` | seconds running tasks get before a second interrupt |
 
@@ -282,7 +286,7 @@ Sandbox and prod use separate buckets (`ouroboros-sandbox-cache-<suffix>`,
 
 | Item | Values |
 | --- | --- |
-| Build exit codes | 0 success · 1 build failure · 2 config or setup error · 75 Spot interruption (decided by the host from its own record, D35) |
+| Build exit codes | 0 success · 1 build failure · 2 config or setup error · 75 Spot interruption (decided by the host from its own record, D35). `parse.yml` does not report 75 and is not retried: dispatch it again |
 | Job result (M6) | the `result` output of each build job: 0, 1, 2 or 75. 75 means a recorded notice stopped the job's work; a build that failed by itself stays 1 if its container had exited before the notice. A 75 starts the one retry (`retry` in `build.yml`, `seed-retry` in `cache-seed.yml`) whatever else ended the job; the run stays failed, and the retry's result is the one that counts |
 | Runner labels | `ouroboros-spot` (builds) · `ouroboros-ondemand` (seed retries, Spot retries); labels are not an access control (D26) |
 | IAM roles | `ouroboros-ci-read` (same-repo PRs and main: S3 read) · `ouroboros-ci-write` (main and the seed job only: S3 read/write; from M7 also `cloudwatch:PutMetricData` in one namespace) · `ouroboros-ci-prune` (main only: list, read `manifests/`, delete under `sstate/`; D41) |
