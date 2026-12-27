@@ -61,7 +61,8 @@
 #   kas-checkout.log kas-dump-resolved.yml bitbake.log fetch.log local.conf
 #   bblayers.conf sstate-accounting.tsv
 # With META_ROS_REF also regenerate.log, regenerate.tsv (what changed) and
-# regenerated-unavailable.inc.
+# regenerated-unavailable.inc; regenerate-failure.log (the ERROR lines and ends
+# of the regeneration script's own logs) if it failed or ran out of time.
 # sstate-accounting.tsv is written after the build's bitbake run, whatever its
 # exit code (T5.3; not with MIRROR_ONLY=1, nor once the Spot flag is up). Build
 # code can write any of them.
@@ -335,6 +336,10 @@ bitbake_step() {
     cmd="$(printf '%q ' "$WORKDIR/ouroboros/ci/scripts/bb-limit.sh" \
         "${BUILD_DEADLINE:-0}" "$BUILD_STOP_GRACE" "$limit_flag" \
         "$spot_flag" "$SPOT_GRACE" "$spot_stop")$*"
+    # Inside the same "kas shell", so that it comes after kas's own checkout.
+    if [ -n "$regen_check" ] && [ "$log" = bitbake.log ]; then
+        cmd="$regen_check|| exit 2; $cmd"
+    fi
     echo "::group::bitbake $*"
     kas shell "$config" -c "$cmd" 2>&1 | tee "$LOGDIR/$log"
     rc="${PIPESTATUS[0]}"
@@ -435,13 +440,32 @@ uninative_fetched() {
         compgen -G "$fetch_only/downloads/uninative/*/*" > /dev/null
 }
 
+# The regeneration script's own logs, for the artifact, after it failed. Build
+# code can write them: only regular files are read, and only so much of each.
+keep_regen_logs() {
+    local out="$LOGDIR/regenerate-failure.log" file
+    rm -f -- "$out"
+    for file in "$1"/ros-skip-files.*/{orphans.txt,parse.log,parse2.log,dump-full.log,dump-min.log}; do
+        if [ ! -f "$file" ] || [ -L "$file" ]; then continue; fi
+        echo "===== ${file##*/}: ERROR lines"
+        grep -a -E '^(ERROR|FATAL)' -- "$file" | head -c 65536
+        echo
+        echo "===== ${file##*/}: end"
+        tail -c 65536 -- "$file"
+        echo
+    done > "$out"
+}
+
 # Regenerate the skip list for a sync PR's recipes (T8.4). This parses the PR's
 # recipes, so it runs here, in the container, like the build. The changes stay
-# uncommitted in the "ros" checkout; kas leaves a dirty repository alone.
+# uncommitted in the "ros" checkout. Every later "kas shell" checks "ros" out
+# again, and they survive only because that checkout is not forced and is of the
+# same commit; regen_check, run before the build's bitbake, makes sure of it.
 regenerate_skip_files() {
     local ros="$KAS_WORK_DIR/layers/meta-ros"
     local inc=meta-ros2-lyrical/conf/ros-distro/include/lyrical/generated/ros-distro-recipe-unavailable.inc
     local dir="$ros/.ci-regen" min="$KAS_WORK_DIR/ci-regen-min"
+    local tmp="$KAS_WORK_DIR/ci-regen-tmp" hash
     local limit="${REGEN_LIMIT_SECONDS:-1800}" left keep cmd status start state count
 
     [[ "$limit" =~ ^[1-9][0-9]{0,4}$ ]] || fail 2 "REGEN_LIMIT_SECONDS must be a number of seconds"
@@ -453,7 +477,7 @@ regenerate_skip_files() {
     fi
     # The script works on the checkout that holds it, so it is copied into one
     # of our own directories there. rm first: the PR may have put a link there.
-    { rm -rf -- "$dir" "$min" && mkdir -- "$dir" &&
+    { rm -rf -- "$dir" "$min" "$tmp" && mkdir -- "$dir" "$tmp" &&
         cp -- "$regen_src/ros-regenerate-skip-files.sh" "$regen_src/generate-world-skips.py" "$dir/"; } ||
         fail 2 "cannot set up the regeneration scripts"
     # The script's minimal configuration keeps these layers, and ours with the
@@ -462,7 +486,8 @@ regenerate_skip_files() {
     [ -n "$keep" ] || fail 2 "cannot read DEFAULT_KEEP from the regeneration script"
     keep+='|/ci/layers/meta-ros-ci/'
 
-    cmd="$(printf '%q ' timeout --kill-after=60 "$limit" bash "$dir/ros-regenerate-skip-files.sh" \
+    # TMPDIR: the script keeps its logs there, and leaves them if it fails.
+    cmd="$(printf '%q ' env "TMPDIR=$tmp" timeout --kill-after=60 "$limit" bash "$dir/ros-regenerate-skip-files.sh" \
         -d lyrical -c "$KAS_WORK_DIR/layers/openembedded-core" -b "$KAS_WORK_DIR/build" \
         -m "$min" -k "$keep" -r -n)"
     echo "::group::Regenerate the skip files"
@@ -470,8 +495,9 @@ regenerate_skip_files() {
     kas shell "$config" -c "$cmd" 2>&1 | tee "$LOGDIR/regenerate.log"
     status="${PIPESTATUS[0]}"
     echo "::endgroup::"
+    [ "$status" = 0 ] || keep_regen_logs "$tmp"
     [ "$status" != 124 ] || fail 2 "regenerating the skip files did not finish in $limit s"
-    [ "$status" = 0 ] || fail 2 "regenerating the skip files failed (exit $status); see regenerate.log"
+    [ "$status" = 0 ] || fail 2 "regenerating the skip files failed (exit $status); see regenerate.log and regenerate-failure.log"
 
     # What changed against the PR's commit, for the job summary.
     # "git diff" alone would not see a file that the PR had deleted.
@@ -491,10 +517,20 @@ regenerate_skip_files() {
             sed 's/^/removed\t/'
     } > "$LOGDIR/regenerate.tsv" || fail 2 "cannot record what was regenerated"
     cat "$LOGDIR/regenerate.tsv"
+    # What regen_check compares with, before the build.
+    hash="$(git -C "$ros" hash-object -- "$inc")" || fail 2 "cannot hash the regenerated file"
+    git -C "$ros" diff -z --no-renames --name-only --diff-filter=D HEAD -- '*.bbappend' \
+        > "$regen_src/removed" || fail 2 "cannot list the removed bbappends"
+    # One line: the shell that kas starts may not read bash quoting.
+    # shellcheck disable=SC2016  # expanded by that bash
+    regen_check="$(printf '%q ' bash -c 'no() { echo "::error::build.sh: the regenerated skip files are not as they were left: $1"; exit 1; }; cd -- "$1" || no "$1"; [ "$(git hash-object -- "$2")" = "$3" ] || no "$2"; while IFS= read -r -d "" f; do [ ! -e "$f" ] && [ ! -L "$f" ] || no "$f is back"; done < "$4"' \
+        regen-check "$ros" "$inc" "$hash" "$regen_src/removed")"
     cp -f -- "$ros/$inc" "$LOGDIR/regenerated-unavailable.inc" || fail 2 "cannot keep the regenerated file"
-    rm -rf -- "$dir" "$min"
+    rm -rf -- "$dir" "$min" "$tmp"
 }
-rm -f -- "$LOGDIR/regenerate.log" "$LOGDIR/regenerate.tsv" "$LOGDIR/regenerated-unavailable.inc"
+regen_check=""
+rm -f -- "$LOGDIR/regenerate.log" "$LOGDIR/regenerate.tsv" "$LOGDIR/regenerated-unavailable.inc" \
+    "$LOGDIR/regenerate-failure.log"
 [ -z "$META_ROS_REF" ] || regenerate_skip_files
 
 if [ "$MIRROR_ONLY" = 1 ]; then
