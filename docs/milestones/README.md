@@ -32,4 +32,3 @@ Wanted, but not planned in any milestone yet.
 | Item | Deferred until | Notes |
 | --- | --- | --- |
 | Build the ROS world (`packagegroup-ros-world-lyrical`) | Rob picks it up, after T8.5 has sized it (D53) | Plan it from T8.5's figures and recommendation. |
-| Run parse checks on the Spot runners | World build work starts | Local parses are slow on a laptop. `dry-run` with `runner=ouroboros-spot` covers only a plain dry run of the default profile. Other kas variants, signature dumps and counting cache hits need a workflow change; the last also needs AWS read access and a security review. Each run is paid. |

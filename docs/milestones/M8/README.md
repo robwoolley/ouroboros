@@ -33,11 +33,13 @@ Left out of M8 (D53):
 Cost: T8.1, T8.3 and T8.5 use no paid runner. T8.2 is a handful of Spot runs at
 a dollar or two each (estimate), plus up to about $5 for each on-demand retry
 after an interruption. T8.4 adds a recurring cost only if Rob turns its
-schedule on. Each paid run needs Rob's OK.
+schedule on. Each paid run needs Rob's OK,
+except `parse.yml` runs (T8.9) up to $5 a month in total (D57).
 
 ## Decisions
 
-D46 to D54 were accepted on 2026-12-24, D55 on 2026-12-25, D56 on 2026-12-26.
+D46 to D54 were accepted on 2026-12-24, D55 on 2026-12-25, D56 and D57 on
+2026-12-26.
 
 ## Tasks
 
@@ -51,6 +53,7 @@ D46 to D54 were accepted on 2026-12-24, D55 on 2026-12-25, D56 on 2026-12-26.
 | T8.6 Upstream contributions | orchestrator, container-build | todo | [T8.6](T8.6-upstream.md) |
 | T8.7 Verify M8 | verifier | todo | [T8.7](T8.7-verify.md) |
 | T8.8 A wider Spot pool | infra | done | [T8.8](T8.8-spot-capacity.md) |
+| T8.9 Parse checks on the Spot runners | workflows | in progress | [T8.9](T8.9-parse-workflow.md) |
 
 Order: T8.1, then T8.2. T8.4 after T8.1, since both change `build.sh` and the
 build action. T8.3 after T8.2 and the M7 gate. T8.5 after T8.2. T8.6 at any
