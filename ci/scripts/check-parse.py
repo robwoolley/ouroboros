@@ -360,9 +360,14 @@ class Summary(unittest.TestCase):
         text = self.render("1\tvariant\tdesktop\n1\tstatus\tok\n1\twanted\t8642\n1\tlocal\t0\n"
                            "1\tmirrors\t8641\n1\tmissed\t1\n1\tcurrent\t0\n"
                            "2\tvariant\tdefault\n2\tstatus\tok\n2\twanted\t4\n2\tmissed\t9\n")
-        self.assertIn("| desktop | wrynose-desktop | 8642 | 8641 | 1 | 100.0 | 0 | 8641 | 0 |", text)
+        self.assertIn("| desktop | wrynose-desktop | 8642 | 8641 | 1 | 99.9 | 0 | 8641 | 0 |", text)
         self.assertIn("| default | wrynose | 4 | - | 9 | - | - | - | - |", text)
         self.assertNotIn("not shown", text)
+
+    def test_only_a_complete_count_reads_100(self):
+        for missed, share in (("0", "100.0"), ("1", "99.9")):
+            text = self.render("1\tvariant\tdefault\n1\twanted\t100000\n1\tmissed\t%s\n" % missed)
+            self.assertIn("| %s | %s | - |" % (missed, share), text)
 
     def test_hostile_lines(self):
         evil = "<img src=x>", "[a](https://x)", "| a |", "`x`", "::error::x", "@someone"
@@ -479,6 +484,7 @@ class Files(unittest.TestCase):
                 (cond, cond.replace("\n", " || true\n")),
                 (cond, cond.replace("refs/heads/main", "refs/heads/dev")),
                 (cond, cond + "    if: always()\n"),
+                (cond, cond + "      || true\n"), (cond, cond + "\n      || true\n"),
                 # More than the read role needs, and ways around the block.
                 (token, token + "      contents: write\n"),
                 (token, token + "      packages: read\n"),
@@ -487,7 +493,10 @@ class Files(unittest.TestCase):
                 (step, step.replace("caches\n", "caches\n        uses: actions/cache@" + "a" * 40 + "\n")),
                 ("      - *upload\n", "      - *upload\n      - uses: aws-actions/configure-aws-credentials@"
                  + "a" * 40 + "\n"),
-                (count, "  count: &count\n")):
+                (count, "  count: &count\n"),
+                # An anchor on a line of its own.
+                ("        env:\n          CI_BUCKET:", "        env:\n          &creds\n          CI_BUCKET:"),
+                (count, count + "    &job\n")):
             self.assertEqual(self.guard(change), 1, change)
 
     def test_context_names_and_variables_are_allowed(self):

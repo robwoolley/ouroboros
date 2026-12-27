@@ -342,10 +342,16 @@ check_no_credentials() {
         if (job == "count") count_line = FNR
       }
       if (ind <= 4 || $0 ~ /^      - /) restore = 0
+      # An indented line after the if: would continue its value ("|| true").
+      if (after_if && $0 !~ /^[[:space:]]*$/) {
+        if (ind > 4) err(FNR, "the if: of the count job of parse.yml must be one line (D57)")
+        after_if = 0
+      }
       if (job == "count") {
+        if ($0 == main_only) after_if = 1
         if ($0 == "      - name: Restore the caches") restore = 1
         if ($0 ~ /^    if:/) { ifs++; if ($0 != main_only) err(FNR, "the count job of parse.yml must be limited to main and to mode cache-count (D57)") }
-        if ($0 ~ /(^|:[ ]+|-[ ]+|[[,][ ]*)&[^ &]/) err(FNR, "the count job of parse.yml may not define a YAML anchor (D57)")
+        if ($0 ~ /(^[ ]*|:[ ]+|-[ ]+|[[,][ ]*)&[^ &]/) err(FNR, "the count job of parse.yml may not define a YAML anchor (D57)")
       }
     }
     !/^[[:space:]]*#/ && /^ *(- )?uses:/ && $0 !~ /uses:[ ]*actions\/(checkout|upload-artifact)@/ {
