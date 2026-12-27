@@ -23,6 +23,8 @@
 #   BUILD_DEADLINE seconds since the epoch; bitbake is stopped cleanly then
 #                  (bb-limit.sh) and the build fails with 1. Unset: no limit.
 #   BUILD_STOP_GRACE  seconds running tasks get after that (default 900)
+#   REGEN_LIMIT_SECONDS  limit of the regeneration below (default 1800, and
+#                  never past BUILD_DEADLINE)
 #   SPOT_GRACE     seconds running tasks get once the host has flagged a Spot
 #                  interruption in WORKDIR/ci-spot/interrupted (default 15, D35).
 #                  Once the flag is up no bitbake is started, and a bitbake
@@ -44,12 +46,22 @@
 #                  MANIFEST_CHECK=none and CI_PROFILE=default. The build fails
 #                  with 2 unless that commit is the one checked out. Only the
 #                  format is checked here; the caller vouches for the source.
+#                  A superflore sync leaves meta-ros's generated skip list
+#                  stale or missing, so it is regenerated before the build
+#                  (meta-ros docs/regenerating-skip-files.md), with the two
+#                  scripts of the LOCKED commit: ros-regenerate-skip-files.sh
+#                  -n -r, which also removes bbappends that have no recipe and
+#                  skips the packagegroup-ros-world check (world does not
+#                  resolve with our settings, T8.5). No licence flag is added.
+#                  A failure or a timeout of this setup is 2.
 # The configuration is otherwise fixed: META_ROS_URL must be empty, and with
 # CACHE_WRITE=1 no other KAS_* variable may be set.
 #
 # Logs, under fixed names (the host collects them): KAS_WORK_DIR/ci-logs/
 #   kas-checkout.log kas-dump-resolved.yml bitbake.log fetch.log local.conf
 #   bblayers.conf sstate-accounting.tsv
+# With META_ROS_REF also regenerate.log, regenerate.tsv (what changed) and
+# regenerated-unavailable.inc.
 # sstate-accounting.tsv is written after the build's bitbake run, whatever its
 # exit code (T5.3; not with MIRROR_ONLY=1, nor once the Spot flag is up). Build
 # code can write any of them.
@@ -222,10 +234,18 @@ echo "::endgroup::"
 # would then not fetch a commit whose branch is gone, so fetch it by name.
 if [ -n "$META_ROS_REF" ]; then
     echo "::group::meta-ros commit $META_ROS_REF"
+    # The regeneration scripts, taken now, while "ros" is at the locked commit:
+    # the PR's copies may be older or missing. A changed checkout (a reused
+    # WORKDIR) was not moved there by kas, so it is refused.
+    regen_src="$LOGDIR/regen-scripts"
+    { rm -rf -- "$regen_src" && mkdir -- "$regen_src"; } || fail 2 "cannot create $regen_src"
     # shellcheck disable=SC2016  # expanded by the shell kas starts in each repo
     kas for-all-repos "$config" \
-        'if [ "$KAS_REPO_NAME" = ros ]; then git fetch -q --no-tags origin '"$META_ROS_REF"'; fi' ||
-        fail 2 "could not fetch the meta-ros commit"
+        'if [ "$KAS_REPO_NAME" = ros ]; then [ -z "$(git status --porcelain --untracked-files=no)" ] || exit 1; for f in ros-regenerate-skip-files.sh generate-world-skips.py; do git show "HEAD:scripts/$f" > '"$(printf '%q' "$regen_src")"'/"$f" || exit 1; done; git fetch -q --no-tags origin '"$META_ROS_REF"'; fi' ||
+        fail 2 "could not take the locked scripts and fetch the meta-ros commit"
+    for f in ros-regenerate-skip-files.sh generate-world-skips.py; do
+        [ -s "$regen_src/$f" ] || fail 2 "the locked meta-ros commit has no scripts/$f"
+    done
     # In the ouroboros checkout: kas wants every file it is given in one
     # repository. Last, so that it wins over the lock file.
     printf 'header:\n  version: 14\noverrides:\n  repos:\n    ros:\n      commit: "%s"\n      branch: null\n' \
@@ -414,6 +434,68 @@ uninative_fetched() {
     ! grep -q 'Disabling uninative' "$LOGDIR/fetch.log" &&
         compgen -G "$fetch_only/downloads/uninative/*/*" > /dev/null
 }
+
+# Regenerate the skip list for a sync PR's recipes (T8.4). This parses the PR's
+# recipes, so it runs here, in the container, like the build. The changes stay
+# uncommitted in the "ros" checkout; kas leaves a dirty repository alone.
+regenerate_skip_files() {
+    local ros="$KAS_WORK_DIR/layers/meta-ros"
+    local inc=meta-ros2-lyrical/conf/ros-distro/include/lyrical/generated/ros-distro-recipe-unavailable.inc
+    local dir="$ros/.ci-regen" min="$KAS_WORK_DIR/ci-regen-min"
+    local limit="${REGEN_LIMIT_SECONDS:-1800}" left keep cmd status start state count
+
+    [[ "$limit" =~ ^[1-9][0-9]{0,4}$ ]] || fail 2 "REGEN_LIMIT_SECONDS must be a number of seconds"
+    [ ! -e "$spot_flag" ] || fail 1 "the skip files were not regenerated: Spot interruption"
+    if [ -n "$BUILD_DEADLINE" ]; then
+        left=$((BUILD_DEADLINE - $(date +%s)))
+        [ "$left" -gt 0 ] || fail 2 "the time limit passed before the skip files were regenerated"
+        [ "$left" -ge "$limit" ] || limit="$left"
+    fi
+    # The script works on the checkout that holds it, so it is copied into one
+    # of our own directories there. rm first: the PR may have put a link there.
+    { rm -rf -- "$dir" "$min" && mkdir -- "$dir" &&
+        cp -- "$regen_src/ros-regenerate-skip-files.sh" "$regen_src/generate-world-skips.py" "$dir/"; } ||
+        fail 2 "cannot set up the regeneration scripts"
+    # The script's minimal configuration keeps these layers, and ours with the
+    # classes that local.conf inherits.
+    keep="$(sed -n "s/^DEFAULT_KEEP='\(.*\)'\$/\1/p" "$dir/ros-regenerate-skip-files.sh")"
+    [ -n "$keep" ] || fail 2 "cannot read DEFAULT_KEEP from the regeneration script"
+    keep+='|/ci/layers/meta-ros-ci/'
+
+    cmd="$(printf '%q ' timeout --kill-after=60 "$limit" bash "$dir/ros-regenerate-skip-files.sh" \
+        -d lyrical -c "$KAS_WORK_DIR/layers/openembedded-core" -b "$KAS_WORK_DIR/build" \
+        -m "$min" -k "$keep" -r -n)"
+    echo "::group::Regenerate the skip files"
+    start="$(date +%s)"
+    kas shell "$config" -c "$cmd" 2>&1 | tee "$LOGDIR/regenerate.log"
+    status="${PIPESTATUS[0]}"
+    echo "::endgroup::"
+    [ "$status" != 124 ] || fail 2 "regenerating the skip files did not finish in $limit s"
+    [ "$status" = 0 ] || fail 2 "regenerating the skip files failed (exit $status); see regenerate.log"
+
+    # What changed against the PR's commit, for the job summary.
+    # "git diff" alone would not see a file that the PR had deleted.
+    if ! git -C "$ros" cat-file -e "HEAD:$inc" 2>/dev/null; then
+        state=added
+    elif git -C "$ros" diff --quiet HEAD -- "$inc"; then
+        state=unchanged
+    else
+        state=changed
+    fi
+    count="$(grep -c '^SKIP_RECIPE' "$ros/$inc")" || fail 2 "the regenerated file has no entries"
+    {
+        printf 'inc\t%s\n' "$state"
+        printf 'entries\t%s\n' "$count"
+        printf 'seconds\t%s\n' "$(($(date +%s) - start))"
+        git -C "$ros" diff --no-renames --name-only --diff-filter=D HEAD -- '*.bbappend' |
+            sed 's/^/removed\t/'
+    } > "$LOGDIR/regenerate.tsv" || fail 2 "cannot record what was regenerated"
+    cat "$LOGDIR/regenerate.tsv"
+    cp -f -- "$ros/$inc" "$LOGDIR/regenerated-unavailable.inc" || fail 2 "cannot keep the regenerated file"
+    rm -rf -- "$dir" "$min"
+}
+rm -f -- "$LOGDIR/regenerate.log" "$LOGDIR/regenerate.tsv" "$LOGDIR/regenerated-unavailable.inc"
+[ -z "$META_ROS_REF" ] || regenerate_skip_files
 
 if [ "$MIRROR_ONLY" = 1 ]; then
     # -k: report every source that is missing, not only the first.

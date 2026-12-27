@@ -32,8 +32,13 @@ case "$1" in
     checkout)
         [ -z "${STUB_UNLOCKED:-}" ] || echo 'Using branch without commit for repository "x" is unsafe.'
         [ -z "${STUB_LEGACY:-}" ] || echo 'Using deprecated refspec for repository "x". You should migrate.'
+        case "${STUB_ROS:-}:$2" in ?*:*sync-pr-ref.yml) git -C "$STUB_ROS" checkout -q -f "$META_ROS_REF" || exit 1 ;; esac
         exit "${STUB_CHECKOUT_RC:-0}" ;;
+    for-all-repos)
+        # For real, in the stand-in "ros" repository of the sync PR tests.
+        [ -z "${STUB_ROS:-}" ] || { cd "$STUB_ROS" && KAS_REPO_NAME=ros sh -c "$3"; } ;;
     shell)
+        case "$4" in *ros-regenerate-skip-files.sh*) exec bash -c "$4" ;; esac
         sleep "${STUB_BUILD_SECONDS:-0}"
         case "$4" in
             *--runall=fetch*) rc="${STUB_FETCH_RC:-0}"; hit="${STUB_FETCH_LIMIT:-}" ;;
@@ -121,6 +126,89 @@ for bad in CACHE_WRITE=1 CI_PROFILE=desktop MANIFEST_CHECK=warm MIRROR_ONLY=1; d
     check "META_ROS_REF with $bad is refused" run 2 "META_ROS_REF=$ref" USE_CDN=0 "$bad"
     check "no kas then ($bad)" no_kas
 done
+# ---- a sync PR's commit: the skip files are regenerated (T8.4) ----
+ros="$work/build/layers/meta-ros"
+inc=meta-ros2-lyrical/conf/ros-distro/include/lyrical/generated/ros-distro-recipe-unavailable.inc
+append=meta-ros2-lyrical/recipes-bbappends/gone/gone_1.0.bbappend
+rosgit() { git -C "$ros" -c user.name=t -c user.email=t@invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+mkdir -p "$ros/scripts" "$ros/${inc%/*}" "$ros/${append%/*}"
+rosgit init -q
+rosgit config uploadpack.allowAnySHA1InWant true
+rosgit remote add origin "$ros"
+cat > "$ros/scripts/ros-regenerate-skip-files.sh" <<'FAKE'
+#!/bin/bash
+set -eu
+DEFAULT_KEEP='openembedded-core/meta|/meta-ros/'
+root="$(cd "$(dirname "$0")/.." && pwd)"
+printf '%s\n' "$@" > "$STUB_ARGS"
+[ -f "$root/.ci-regen/generate-world-skips.py" ]
+sleep "${STUB_REGEN_SLEEP:-0}"
+[ -z "${STUB_REGEN_RC:-}" ] || exit "$STUB_REGEN_RC"
+f="$root/meta-ros2-lyrical/conf/ros-distro/include/lyrical/generated/ros-distro-recipe-unavailable.inc"
+mkdir -p "${f%/*}"
+printf 'ROS_WORLD_SKIP_GROUPS += "unavailable"\nSKIP_RECIPE[a] .= "x"\nSKIP_RECIPE[b] .= "y"\n' > "$f"
+git -C "$root" rm -q -- meta-ros2-lyrical/recipes-bbappends/gone/gone_1.0.bbappend
+FAKE
+echo generator > "$ros/scripts/generate-world-skips.py"
+echo old > "$ros/$inc"
+echo x > "$ros/$append"
+rosgit add -A
+rosgit commit -q -m locked
+locked="$(rosgit rev-parse HEAD)"
+# The PR: the list is deleted and the script is its own.
+rosgit rm -q -- "$inc"
+# shellcheck disable=SC2016  # literal script text
+printf '#!/bin/sh\necho ran > "$STUB_ARGS.pr"\n' > "$ros/scripts/ros-regenerate-skip-files.sh"
+rosgit add -A
+rosgit commit -q -m sync
+pr="$(rosgit rev-parse HEAD)"
+sync() { # sync <expected exit> <VAR=value...>
+    local want="$1"
+    shift
+    rosgit checkout -q -f "${SYNC_BASE:-$locked}" && rosgit clean -q -f -d -x || return 1
+    rm -f -- "${tmp:?}/regen.args" "$tmp/regen.args.pr"
+    run "$want" STUB_ROS="$ros" STUB_ARGS="$tmp/regen.args" "META_ROS_REF=$pr" "$@"
+}
+regen_tsv="$work/build/ci-logs/regenerate.tsv"
+has_row() { grep -q -x -F -e "$(printf '%s\t%s' "$1" "$2")" "$regen_tsv"; }
+arg() { grep -q -x -F -e "$1" "$tmp/regen.args"; }
+check "a sync PR build passes" sync 0
+check "with the script of the locked commit" arg lyrical
+check "not the PR's" test ! -e "$tmp/regen.args.pr"
+check "without the world check" arg -n
+check "removing orphaned bbappends" arg -r
+check "keeping the CI layer in the minimal configuration" arg 'openembedded-core/meta|/meta-ros/|/ci/layers/meta-ros-ci/'
+check "it says the list was added" has_row inc added
+check "and how long it is" has_row entries 2
+check "and which bbappend went" has_row removed "$append"
+check "the file is kept for the artifact" grep -q 'SKIP_RECIPE\[a\]' "$work/build/ci-logs/regenerated-unavailable.inc"
+check "no copy of the scripts is left in the layer" test ! -e "$ros/.ci-regen"
+check "then bitbake runs" logged 'spot-stop zlib-native$'
+check "a failed regeneration is 2" sync 2 STUB_REGEN_RC=1
+check "and bitbake does not run" not_logged 'bb-limit.sh'
+check "nothing from an earlier run is left" test ! -e "$regen_tsv"
+check "a regeneration that takes too long is 2" sync 2 STUB_REGEN_SLEEP=20 REGEN_LIMIT_SECONDS=1
+check "it says so" grep -q 'did not finish in 1 s' "$tmp/out"
+check "it is cut at the build's deadline too" sync 2 STUB_REGEN_SLEEP=20 BUILD_DEADLINE="$(($(date +%s) + 3))"
+mkdir -p "$work/ci-spot" && : > "$work/ci-spot/interrupted"
+check "after a Spot notice it is not started" sync 1
+check "so the script does not run" test ! -e "$tmp/regen.args"
+rm -rf -- "${work:?}/ci-spot"
+rosgit checkout -q -f "$locked"
+rosgit rm -q -- scripts/generate-world-skips.py
+rosgit commit -q -m noscript
+noscript="$(rosgit rev-parse HEAD)"
+SYNC_BASE="$noscript"
+check "a locked commit with no generator is 2" sync 2
+SYNC_BASE=""
+rosgit checkout -q -f "$locked" && echo changed > "$ros/$append"
+check "a ros checkout that was already changed is 2" run 2 STUB_ROS="$ros" STUB_ARGS="$tmp/regen.args" "META_ROS_REF=$pr"
+rosgit checkout -q -f "$locked"
+check "without META_ROS_REF nothing is regenerated" run 0 STUB_ROS="$ros" STUB_ARGS="$tmp/regen.args.none"
+check "the script did not run" test ! -e "$tmp/regen.args.none"
+check "and ros was not asked about" not_logged 'for-all-repos'
+rm -rf -- "${work:?}/build"
+
 check "a default build passes" run 0
 check "default target" logged 'spot-stop zlib-native$'
 check "CDN fragment with USE_CDN=1" logged 'mirrors.yml:.*mirror-cdn.yml'
@@ -1025,6 +1113,24 @@ done
 check "the summary names the job" summary GITHUB_JOB=seed-retry
 check "as the retry" grep -q -x -F -e '- Job: seed-retry' "$tmp/summary.md"
 check "no accounting is said when there is none" grep -q -x -F 'No sstate accounting.' "$tmp/summary.md"
+
+check "no word of regeneration in a normal build" test "$(grep -c -i regenerat "$tmp/summary.md")" = 0
+check "a sync PR summary with no list runs" summary META_ROS_REF=x
+check "it says nothing was done" grep -q '^    Not done:' "$tmp/summary.md"
+# Written where build code can write.
+{
+    printf 'inc\tadded\nentries\t276\nseconds\t200\n'
+    printf 'removed\tmeta-ros2-lyrical/recipes-bbappends/a/a_1.0+git%%.bbappend\n'
+    printf 'removed\t<img src=x>.bbappend\nremoved\ta b.bbappend\nremoved\tx.bbappend\textra\n'
+    printf 'inc\t<b>\nentries\t1x\nheading\t# x\nremoved\ta.bbappend\033[0m\n'
+} > "$tmp/rt/build-logs/build__ci-logs__regenerate.tsv"
+check "a sync PR summary runs" summary META_ROS_REF=x
+for line in '    ros-distro-recipe-unavailable.inc: added' '    SKIP_RECIPE entries: 276' '    time: 200 s' \
+    '    removed: meta-ros2-lyrical/recipes-bbappends/a/a_1.0+git%.bbappend' '    bbappends removed: 1'; do
+    check "the summary shows: $line" grep -q -x -F -e "$line" "$tmp/summary.md"
+done
+check "and nothing else from that file" test "$(grep -c -E 'img|a b|extra|<b>|1x|# x' "$tmp/summary.md")" = 0
+rm -f -- "$tmp/rt/build-logs/build__ci-logs__regenerate.tsv"
 
 # The accounting file is written where build code can write.
 acct_log="$tmp/rt/build-logs/build__ci-logs__sstate-accounting.tsv"

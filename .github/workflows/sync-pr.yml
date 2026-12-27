@@ -17,6 +17,11 @@
 # which gets no AWS credentials and cannot reach the metadata service (D19,
 # D24). No host step checks out or runs anything from the PR.
 #
+# A sync leaves meta-ros's generated skip list stale or missing, so build.sh
+# regenerates it in the container before the build, with the locked commit's
+# scripts, and removes bbappends that have no recipe. The job summary lists
+# both. If that fails, the job result is 2.
+#
 # A Spot interruption is not retried: dispatch the PR number again.
 #
 # Needs the repository secrets AWS_ROLE_READ and CI_BUCKET (D22), and the
